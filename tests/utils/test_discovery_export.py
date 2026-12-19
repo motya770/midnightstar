@@ -20,6 +20,7 @@ from src.utils.discovery_export import (
 def sample_rows():
     links = [{
         "disease": "Asthma", "category": "disease", "gene": "D", "gene_description": "D protein",
+        "trait_score": 0.31, "supporting_traits": "Height;Eczema",
         "enrichment_score": 0.28, "similarity": 0.99, "rank": 1, "n_known_genes": 2,
         "known_interactors": 1, "degree": 2, "known_interactor_genes": "B",
     }]
@@ -54,8 +55,8 @@ def test_build_manifest_records_model_parameters_and_counts():
     assert manifest["counts"] == {"diseases": 1, "predicted_links": 1, "known_links": 2}
     assert set(manifest["files"]) == {PREDICTED_FILE, KNOWN_FILE}
     assert "exported_at" in manifest
-    assert "enrichment" in manifest["method"].lower()
-    assert "enrichment_score" in manifest["files"][PREDICTED_FILE]["columns"]
+    assert "trait" in manifest["method"].lower() and "string" in manifest["method"].lower()
+    assert {"trait_score", "supporting_traits", "enrichment_score"} <= set(manifest["files"][PREDICTED_FILE]["columns"])
 
 
 def test_write_discovery_bundle_writes_csvs_manifest_and_readme(tmp_path):

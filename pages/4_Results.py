@@ -210,10 +210,11 @@ tab_disease, tab_gene, tab_link = st.tabs([
 # === Tab 1: Disease Gene Discovery ===
 with tab_disease:
     st.markdown(
-        "**Pick a disease** to rank candidate genes by how strongly their STRING interaction "
-        "partners are enriched for the disease's known genes (guilt-by-association). Ties, "
-        "mostly genes with no known partner, are broken by similarity of the model's learned "
-        "profiles. Candidates are hypotheses for follow-up, not a diagnosis."
+        "**Pick a disease** to rank candidate genes by what their other GWAS associations say "
+        "about it: genes already linked to traits that tend to share genes with the disease come "
+        "first. Genes with no GWAS trait at all are ordered by how strongly their STRING "
+        "interaction partners are enriched for the disease's known genes, and the model's learned "
+        "profiles only break the remaining ties. Candidates are hypotheses for follow-up, not a diagnosis."
     )
 
     if disease_index:
@@ -264,12 +265,14 @@ with tab_disease:
 
                     with col_pred:
                         st.markdown(f"**Candidates ({len(candidates)} genes):**")
-                        st.caption("Enrichment = -log10 p that this many of the gene's partners are known disease genes")
+                        st.caption("Trait score = how strongly the gene's other GWAS traits predict this disease. "
+                                   "Enrichment = -log10 p that this many of the gene's partners are known disease genes.")
                         pred_df = pd.DataFrame([{
                             "Gene": c["gene"],
+                            "Trait score": c["trait_score"],
+                            "Supporting traits": c["supporting_traits"].replace(";", "; "),
                             "Enrichment": c["enrichment_score"],
                             "Known interactors": c["known_interactors"],
-                            "Similarity": c["similarity"],
                             "Description": c["gene_description"],
                         } for c in candidates])
                         st.dataframe(pred_df, height=300)
@@ -288,7 +291,8 @@ with tab_disease:
                         net.add_node(g, label=g, color="#2a5a8c", size=15, title=f"Known: {g}")
                     for c in candidates[:20]:
                         net.add_node(c["gene"], label=c["gene"], color="#ff8844", size=12,
-                                     title=f"Predicted: {c['gene']} (enrichment={c['enrichment_score']:.2f}, "
+                                     title=f"Predicted: {c['gene']} (trait score={c['trait_score']:.2f}, "
+                                           f"enrichment={c['enrichment_score']:.2f}, "
                                            f"{c['known_interactors']} known interactors)")
 
                     shown = set(known_shown) | set(shown_candidates)
