@@ -16,6 +16,8 @@ class Task:
     S: np.ndarray                 # genes x diseases, 1 = seed (known to the method)
     H: np.ndarray                 # genes x diseases, 1 = hidden positive
     exclude: Optional[np.ndarray] = None   # genes x diseases, True = neither candidate nor positive
+    Xweak: Optional[csr_matrix] = None     # gene x trait, sub-threshold associations a method may also use
+    assoc: Optional[object] = field(default=None, repr=False)   # the Associations rows behind X (strength, dates)
     inner: Optional[Callable] = field(default=None, repr=False)  # () -> Task built only from X, for fitting combiners
 
 
@@ -94,7 +96,7 @@ def split_task(X, categories, loci, kind, seed, frac=0.2, min_genes=10, name=Non
                 inner=lambda: split_task(Xtr, categories, loci, kind, seed + 1000, frac, min_genes, name="inner"))
 
 
-def study_task(assoc, loci, seed, frac=0.2, min_genes=10) -> Task:
+def study_task(assoc, loci, seed, frac=0.2, min_genes=10, weak=None) -> Task:
     """Locus split that also hides everything else the same studies reported for the hidden gene.
 
     A paper that finds a locus for a disease usually reports it for several closely related labels as well; those
@@ -109,11 +111,23 @@ def study_task(assoc, loci, seed, frac=0.2, min_genes=10) -> Task:
     keep = np.array([(g, p) not in tainted for g, p in zip(assoc.gene, assoc.pmid)])
     Xtr = assoc.matrix(keep)
     S = np.asarray(Xtr[:, dcols].todense())
-    return Task("locus split, study-aware", Xtr, dcols, S, H, exclude=(Xd > 0) & (S == 0) & (H == 0),
-                inner=lambda: split_task(Xtr, assoc.categories, loci, "locus", seed + 1000, frac, min_genes, name="inner"))
+    task = Task("locus split, study-aware", Xtr, dcols, S, H, exclude=(Xd > 0) & (S == 0) & (H == 0), assoc=assoc.subset(keep))
+    if weak is None:
+        task.inner = lambda: split_task(Xtr, assoc.categories, loci, "locus", seed + 1000, frac, min_genes, name="inner")
+        return task
+    # sub-threshold rows from the same studies are the same evidence, so they go too
+    weak_kept = weak.subset(np.array([(g, p) not in tainted for g, p in zip(weak.gene, weak.pmid)]))
+    task.Xweak = weak_kept.matrix()
+
+    def inner():   # study-aware as well: a plain locus split would leave the hidden pair's own sub-threshold rows in
+        t = study_task(task.assoc, loci, seed + 1000, frac, min_genes, weak=weak_kept)
+        t.name, t.inner = "inner", None
+        return t
+    task.inner = inner
+    return task
 
 
-def time_task(assoc, loci, cutoff, min_genes=10, min_new=3, new_loci_only=False, inner_gap=2.0) -> Task:
+def time_task(assoc, loci, cutoff, min_genes=10, min_new=3, new_loci_only=False, inner_gap=2.0, weak=None) -> Task:
     """Inputs: associations published before `cutoff`. Positives: disease genes first reported afterwards."""
     X_all, Xtr = assoc.matrix(), assoc.matrix(assoc.date < cutoff)
     dcols = _diseases(Xtr, assoc.categories, min_genes)
@@ -125,14 +139,13 @@ def time_task(assoc, loci, cutoff, min_genes=10, min_new=3, new_loci_only=False,
         H = H * ~exclude
     keep = H.sum(0) >= min_new
     task = Task(f"time split {cutoff:g}" + (", new loci only" if new_loci_only else ""), Xtr, dcols[keep], S[:, keep], H[:, keep],
-                exclude=None if exclude is None else exclude[:, keep])
+                exclude=None if exclude is None else exclude[:, keep],
+                Xweak=None if weak is None else weak.matrix(weak.date < cutoff), assoc=assoc.subset(assoc.date < cutoff))
 
     def inner():
-        import copy
-        past = copy.copy(assoc)
-        rows = assoc.date < cutoff
-        past.gene, past.trait, past.pmid, past.date = assoc.gene[rows], assoc.trait[rows], assoc.pmid[rows], assoc.date[rows]
-        t = time_task(past, loci, cutoff - inner_gap, min_genes, min_new, new_loci_only)
+        past = assoc.subset(assoc.date < cutoff)
+        t = time_task(past, loci, cutoff - inner_gap, min_genes, min_new, new_loci_only,
+                      weak=None if weak is None else weak.subset(weak.date < cutoff))
         t.inner = None
         return t
     task.inner = inner
