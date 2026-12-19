@@ -7,7 +7,8 @@ without Streamlit.
 Candidates for a disease are ranked by what their other GWAS traits say about
 it: a closed-form item-item model (EASE, Steck 2019) regresses every trait on
 all the other traits across genes, and a gene's score for a disease is the sum
-of the learned weights of the traits it already has. Genes with no informative
+of the learned weights of the traits it already has, where a trait reported
+for the gene by several studies counts for more than one reported once. Genes with no informative
 trait fall back to guilt-by-association on the STRING network (hypergeometric
 enrichment of known disease genes among a gene's interaction partners), and
 embedding similarity to the disease signature only breaks the remaining ties.
@@ -22,14 +23,20 @@ from scipy.sparse import csr_matrix
 from scipy.stats import hypergeom
 
 MAX_ENRICHMENT = 300.0  # cap for -log10 p when the p-value underflows
-EASE_LAMBDA = 100.0     # ridge strength of the trait model, chosen on an inner held-out split
+EASE_LAMBDA = 100.0     # ridge strength of the trait model on a 0/1 matrix (graphs without study counts)
+# With study counts the matrix is weighted: one study counts STUDY_WEIGHT_FLOOR, four or more count 1.
+# Both settings were chosen together on inner held-out splits (scripts/heldout/eval_fixed_weighting.py).
+STUDY_WEIGHT_FLOOR = 0.3
+EASE_LAMBDA_WEIGHTED = 30.0
 
 
 def index_disease_genes(graph, node_list) -> dict[str, dict]:
     """Map each GWAS trait to its category and the known genes with their scores.
 
     Only gene nodes contribute. A gene listed under the same trait more than once
-    keeps its highest score. Trait names are matched exactly.
+    keeps its highest score. Trait names are matched exactly. Graphs built since the
+    builder started counting them also give, under "studies", the number of studies
+    that reported each gene for the trait; older graphs leave that mapping empty.
     """
     index: dict[str, dict] = {}
     for node in node_list:
@@ -38,12 +45,24 @@ def index_disease_genes(graph, node_list) -> dict[str, dict]:
             continue
         for category, entries in data.get("gwas", {}).items():
             for entry in entries:
-                record = index.setdefault(entry["trait"], {"category": category, "genes": {}})
+                record = index.setdefault(entry["trait"], {"category": category, "genes": {}, "studies": {}})
                 score = entry["score"]
                 previous = record["genes"].get(node)
                 if previous is None or score > previous:
                     record["genes"][node] = score
+                if "studies" in entry:
+                    record["studies"][node] = max(entry["studies"], record["studies"].get(node, 0))
     return index
+
+
+def has_study_counts(index: dict[str, dict]) -> bool:
+    """Whether the graph behind the index records how many studies reported each association."""
+    return any(record.get("studies") for record in index.values())
+
+
+def study_weight(n_studies: int) -> float:
+    """Weight of an association reported by n studies: the floor for one, rising with log2(n) to 1 at four."""
+    return STUDY_WEIGHT_FLOOR + (1 - STUDY_WEIGHT_FLOOR) * min(math.log2(max(n_studies, 1)) / 2, 1.0)
 
 
 def select_diseases(index: dict[str, dict], categories, min_known_genes: int) -> list[str]:
@@ -70,21 +89,29 @@ def _gene_adjacency(graph, node_list, node_to_idx, gene_mask: np.ndarray) -> csr
 
 
 def trait_matrix(index: dict[str, dict], node_to_idx: dict, n_nodes: int) -> tuple[csr_matrix, list[str]]:
-    """Binary gene x trait matrix over every GWAS trait in the index, and the trait of each column."""
+    """Gene x trait matrix over every GWAS trait in the index, and the trait of each column.
+
+    An entry is the association's study weight (see study_weight): associations that
+    several studies reported count for more than ones reported once. An index
+    without study counts (a graph saved before they were recorded) gives a 0/1 matrix.
+    """
     traits = sorted(index)
-    rows, cols = [], []
+    weighted = has_study_counts(index)
+    rows, cols, values = [], [], []
     for col, trait in enumerate(traits):
+        studies = index[trait].get("studies", {})
         for gene in index[trait]["genes"]:
             row = node_to_idx.get(gene)
             if row is not None:
                 rows.append(row)
                 cols.append(col)
-    X = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n_nodes, len(traits)))
+                values.append(study_weight(studies.get(gene, 1)) if weighted else 1.0)
+    X = csr_matrix((values, (rows, cols)), shape=(n_nodes, len(traits)))
     return X, traits
 
 
 def ease_weights(X: csr_matrix, cols, lam: float = EASE_LAMBDA, tol: float = 1e-7, max_iter: int = 500) -> np.ndarray:
-    """Columns `cols` of the EASE item-item weight matrix for the binary gene x trait matrix X.
+    """Columns `cols` of the EASE item-item weight matrix for the gene x trait matrix X (0/1 or weighted).
 
     EASE solves min ||X - XB||^2 + lam ||B||^2 with diag(B) = 0, which gives
     B[:, j] = -P[:, j] / P[j, j] for P = (X'X + lam I)^-1. Only the requested
@@ -141,7 +168,8 @@ def predict_gene_disease_links(z_norm, node_list, node_to_idx, graph, index, dis
     """Rank candidate genes for each disease. One row per (disease, gene).
 
     Primary score (`trait_score`): the EASE trait model, i.e. the summed weight
-    of the gene's other GWAS traits for this disease. Second key
+    of the gene's other GWAS traits for this disease, each trait counted by its
+    study weight when the graph records study counts. Second key
     (`enrichment_score`): -log10 of the hypergeometric probability that a gene
     with its degree has at least its observed number of known disease genes
     among its STRING partners (population = gene nodes). Last key
@@ -157,6 +185,7 @@ def predict_gene_disease_links(z_norm, node_list, node_to_idx, graph, index, dis
     adjacency = _gene_adjacency(graph, node_list, node_to_idx, gene_mask)
     degree = np.asarray(adjacency.sum(axis=1)).ravel()
     X, traits = trait_matrix(index, node_to_idx, n)
+    lam = EASE_LAMBDA_WEIGHTED if has_study_counts(index) else EASE_LAMBDA
     trait_col = {trait: col for col, trait in enumerate(traits)}
     X_csr = X.tocsr()
 
@@ -164,7 +193,7 @@ def predict_gene_disease_links(z_norm, node_list, node_to_idx, graph, index, dis
     wanted = [d for d in diseases if any(g in node_to_idx for g in index[d]["genes"])]
     for start in range(0, len(wanted), batch_size):
         batch = wanted[start:start + batch_size]
-        weights = ease_weights(X, [trait_col[d] for d in batch])
+        weights = ease_weights(X, [trait_col[d] for d in batch], lam=lam)
         trait_scores = np.asarray(X @ weights)
         for j, disease in enumerate(batch):
             record = index[disease]
@@ -191,8 +220,10 @@ def predict_gene_disease_links(z_norm, node_list, node_to_idx, graph, index, dis
             for rank, idx in enumerate(order.tolist(), start=1):
                 gene = node_list[idx]
                 interactors = sorted(set(graph.neighbors(gene)) & known_set) if gene in graph else []
-                own = X_csr.indices[X_csr.indptr[idx]:X_csr.indptr[idx + 1]]
-                support = sorted(((weights[c, j], traits[c]) for c in own if weights[c, j] > 0), reverse=True)
+                own = slice(X_csr.indptr[idx], X_csr.indptr[idx + 1])
+                support = sorted(((value * weights[c, j], traits[c])   # each trait's share of the trait score
+                                  for c, value in zip(X_csr.indices[own], X_csr.data[own]) if weights[c, j] > 0),
+                                 reverse=True)
                 rows.append({
                     "disease": disease,
                     "category": record["category"],

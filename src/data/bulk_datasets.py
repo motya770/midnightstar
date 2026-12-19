@@ -652,6 +652,7 @@ class BulkDatasetManager:
                 import math
                 gwas_features = {}
                 seen_traits = {}  # (category, trait) -> best score
+                studies = {}      # (category, trait) -> PubMed ids of the studies behind it
                 for assoc in data["gwas"]:
                     pvalue = assoc.get("pvalue")
                     if not pvalue or pvalue <= 0:
@@ -661,10 +662,12 @@ class BulkDatasetManager:
                                                 assoc.get("disease_trait")):
                         if key not in seen_traits or score > seen_traits[key]:
                             seen_traits[key] = score
+                        studies.setdefault(key, set()).add(assoc.get("pubmedid") or "")
                 for (category, trait_name), score in seen_traits.items():
                     if category not in gwas_features:
                         gwas_features[category] = []
-                    gwas_features[category].append({"trait": trait_name, "score": round(score, 4)})
+                    gwas_features[category].append(
+                        {"trait": trait_name, "score": round(score, 4), "studies": len(studies[(category, trait_name)])})
                 if gwas_features:
                     G.nodes[gene]["gwas"] = gwas_features
 
@@ -764,13 +767,14 @@ class BulkDatasetManager:
                     if "gwas" in tables:
                         gwas_rows = conn.execute(
                             "SELECT disease_trait, pvalue, mapped_trait, mapped_trait_uri, "
-                            "mapped_gene, reported_genes FROM gwas "
+                            "mapped_gene, reported_genes, pubmedid FROM gwas "
                             "WHERE mapped_gene LIKE ? OR reported_genes LIKE ?",
                             (f"%{gene}%", f"%{gene}%")
                         ).fetchall()
                         gene_upper = gene.upper()
                         gwas_features = {}
                         seen_traits = {}
+                        studies = {}
                         for r in gwas_rows:
                             # Exact token match (same as query_gene fix)
                             mapped = (r["mapped_gene"] or "").replace(";", ",").replace(" - ", ",")
@@ -786,10 +790,13 @@ class BulkDatasetManager:
                             for key in self._gwas_terms(r["mapped_trait"], r["mapped_trait_uri"], r["disease_trait"]):
                                 if key not in seen_traits or score > seen_traits[key]:
                                     seen_traits[key] = score
+                                studies.setdefault(key, set()).add(r["pubmedid"] or "")
                         for (category, trait_name), score in seen_traits.items():
                             if category not in gwas_features:
                                 gwas_features[category] = []
-                            gwas_features[category].append({"trait": trait_name, "score": round(score, 4)})
+                            gwas_features[category].append(
+                                {"trait": trait_name, "score": round(score, 4),
+                                 "studies": len(studies[(category, trait_name)])})
                         if gwas_features:
                             G.nodes[gene]["gwas"] = gwas_features
 
@@ -961,14 +968,15 @@ class BulkDatasetManager:
                 on_progress("Loading GWAS associations as gene features...")
             with sqlite3.connect(self.db_path) as conn:
                 gwas_rows = conn.execute(
-                    "SELECT mapped_gene, disease_trait, pvalue, mapped_trait, mapped_trait_uri "
+                    "SELECT mapped_gene, disease_trait, pvalue, mapped_trait, mapped_trait_uri, pubmedid "
                     "FROM gwas WHERE pvalue IS NOT NULL AND pvalue <= ? AND mapped_gene != ''",
                     (max_disease_pvalue,)
                 ).fetchall()
 
             # Collect per-gene GWAS associations grouped by category
             gwas_by_gene = {}
-            for mapped_gene, disease_trait, pvalue, mapped_trait, uri in gwas_rows:
+            studies = {}   # (gene, category, trait) -> PubMed ids of the studies that reported it
+            for mapped_gene, disease_trait, pvalue, mapped_trait, uri, pubmedid in gwas_rows:
                 terms = self._gwas_terms(mapped_trait, uri, disease_trait)
                 normalized = mapped_gene.replace(" - ", ",").replace(";", ",")
                 genes = {g.strip() for g in normalized.split(",") if g.strip()}
@@ -983,6 +991,7 @@ class BulkDatasetManager:
                         # Keep strongest association (lowest p-value = highest score)
                         if key not in gwas_by_gene[gene] or score > gwas_by_gene[gene][key]:
                             gwas_by_gene[gene][key] = score
+                        studies.setdefault((gene, *key), set()).add(pubmedid or "")
 
             # Apply to graph nodes
             gwas_gene_count = 0
@@ -991,7 +1000,9 @@ class BulkDatasetManager:
                 for (category, trait_name), score in associations.items():
                     if category not in gwas_features:
                         gwas_features[category] = []
-                    gwas_features[category].append({"trait": trait_name, "score": round(score, 4)})
+                    gwas_features[category].append(
+                        {"trait": trait_name, "score": round(score, 4),
+                         "studies": len(studies[(gene, category, trait_name)])})
                 G.nodes[gene]["gwas"] = gwas_features
                 gwas_gene_count += 1
 

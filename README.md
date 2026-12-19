@@ -121,7 +121,9 @@ candidate genes by what their other GWAS associations say about the disease:
 an item-item model (EASE, a closed-form ridge regression of every trait on all
 other traits across genes) is fitted on the gene × trait matrix of the network,
 and a gene's **trait score** is the summed weight of the traits it already
-has. The **supporting traits** column lists the ones that count most. Genes
+has. An association counts for more when several studies reported it: 0.3 for
+one study, rising to 1 for four or more. The **supporting traits** column lists
+the traits that contribute most. Genes
 with no GWAS trait at all are ordered by guilt-by-association on STRING (the
 hypergeometric enrichment of the disease's known genes among a gene's
 interaction partners), and embedding similarity only breaks the remaining
@@ -129,19 +131,24 @@ ties.
 
 `scripts/heldout/` measures this on held-out genes. In the hardest test, only
 associations published before 2023 are used to predict disease genes first
-reported afterwards (163 diseases): on average 6.1 of the top 50 candidates
+reported afterwards (163 diseases): on average 6.9 of the top 50 candidates
 are confirmed, against 1.3 for STRING enrichment alone and 2.3 for simply
 listing the genes with the most GWAS traits. Restricted to genes at loci that
-were new for the disease, the figures are 4.4, 0.7 and 1.7. See
-`scripts/heldout/README.md` for every protocol and method.
+were new for the disease, the figures are 5.2, 0.7 and 1.7. Counting every
+association once, whatever the number of studies, gives 6.1 and 4.4; with a
+2025 cutoff the study weighting is ahead by 0.4 and 0.6 of a gene, which is
+within the noise of that smaller test. See `scripts/heldout/README.md` for
+every protocol and method, and `scripts/heldout/eval_fixed_weighting.py` for
+the weighting as shipped.
 
 A high trait score means the gene is already associated with traits that tend
 to share genes with the disease. It is a statistical prior for follow-up, not
 evidence of causality, and the GWAS Catalog tags the genes nearest to each
 variant, which are not always the causal ones. Traits are ontology terms: a
-GWAS row annotated with several terms counts for each of them, so networks
-saved before this change carry composite trait names and should be rebuilt on
-the **Train Model** page.
+GWAS row annotated with several terms counts for each of them. Networks saved
+by an earlier version should be rebuilt on the **Train Model** page: the
+oldest carry composite trait names, and any network saved before study counts
+were recorded is still ranked, but with every association counted once.
 
 The **Export discoveries** section at the bottom of the page writes the full
 ranking for every trait as a CSV bundle with a manifest, ready to hand to
@@ -156,7 +163,7 @@ deterministic for a given graph, but raising **Position encoding accuracy**
 ## 🛠️ Development
 
 ```bash
-pytest                      # 103 tests, CPU only, about 15 s
+pytest                      # 111 tests, CPU only, about 15 s
 pytest tests/models         # model and trainer tests, including the training regression suite
 ```
 

@@ -30,7 +30,7 @@ PREDICTED_COLUMN_DOCS = {
     "gene_description": "Protein description from the Human Protein Atlas, when known",
     "trait_score": "Primary ranking score: how strongly the gene's other GWAS traits predict this disease, "
                    "from an item-item model (EASE) fitted on the gene x trait matrix (0 = no GWAS trait at all)",
-    "supporting_traits": "Up to five of the gene's own GWAS traits with the largest positive weight for this "
+    "supporting_traits": "Up to five of the gene's own GWAS traits that add most to its trait_score for this "
                          "disease, strongest first, separated by ';'",
     "enrichment_score": "Second ranking key: -log10 hypergeometric p-value that the gene's STRING partners "
                         "contain at least the observed number of known disease genes (0 = no known partner)",
@@ -52,9 +52,11 @@ KNOWN_COLUMN_DOCS = {
 METHOD_TEXT = (
     "Candidates are ranked by what their other GWAS associations say about the disease. An "
     "item-item model (EASE: ridge regression of every trait on all other traits across genes, "
-    "closed form) is fitted on the binary gene x trait matrix of the network, and a gene's "
-    "trait_score for a disease is the summed weight of the traits it already has; "
-    "supporting_traits lists the ones that count most. Genes with equal trait_score, in "
+    "closed form) is fitted on the gene x trait matrix of the network, and a gene's "
+    "trait_score for a disease is the summed weight of the traits it already has. An "
+    "association reported by several studies counts for more (0.3 for one study, rising to 1 "
+    "for four or more); a network saved without study counts has every association count once. "
+    "supporting_traits lists the traits that contribute most. Genes with equal trait_score, in "
     "practice genes without any GWAS trait, are ordered by guilt-by-association on the STRING "
     "protein interaction network (-log10 hypergeometric p that their partners contain the "
     "observed number of known disease genes, population = all genes in the network), and then "

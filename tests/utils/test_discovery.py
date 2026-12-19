@@ -9,11 +9,16 @@ import torch.nn.functional as F
 from scipy.sparse import csr_matrix
 
 from src.utils.discovery import (
+    EASE_LAMBDA,
+    EASE_LAMBDA_WEIGHTED,
+    STUDY_WEIGHT_FLOOR,
     ease_weights,
+    has_study_counts,
     index_disease_genes,
     known_links_rows,
     predict_gene_disease_links,
     select_diseases,
+    study_weight,
     trait_matrix,
 )
 
@@ -64,7 +69,7 @@ def neg_log10_p_at_least_one(population, known, draws):
 def test_index_disease_genes_groups_genes_by_trait():
     G, node_list, _, _ = setup()
     index = index_disease_genes(G, node_list)
-    assert index["Asthma"] == {"category": "disease", "genes": {"A": 0.9, "B": 0.8}}
+    assert index["Asthma"] == {"category": "disease", "genes": {"A": 0.9, "B": 0.8}, "studies": {}}
     assert index["Height"]["genes"] == {"B": 0.5, "C": 0.7}
 
 
@@ -83,6 +88,90 @@ def test_trait_matrix_has_one_column_per_trait():
     assert traits == ["Asthma", "Height"]
     assert X.shape == (len(node_list), 2)
     assert X.toarray()[[node_to_idx[g] for g in "ABC"]].tolist() == [[1, 0], [1, 1], [0, 1]]
+
+
+def with_study_counts(G, counts):
+    """Add the builder's study count to every GWAS entry; `counts` gives the ones that are not 1."""
+    for gene, data in G.nodes(data=True):
+        for entries in data.get("gwas", {}).values():
+            for entry in entries:
+                entry["studies"] = counts.get((gene, entry["trait"]), 1)
+    return G
+
+
+def test_index_collects_study_counts_when_the_graph_has_them():
+    G, node_list, _, _ = setup()
+    assert not has_study_counts(index_disease_genes(G, node_list))
+    index = index_disease_genes(with_study_counts(G, {("B", "Asthma"): 3}), node_list)
+    assert has_study_counts(index)
+    assert index["Asthma"]["studies"] == {"A": 1, "B": 3}
+    assert index["Asthma"]["genes"] == {"A": 0.9, "B": 0.8}
+
+
+def test_study_weight_rises_from_the_floor_to_one_at_four_studies():
+    assert study_weight(1) == STUDY_WEIGHT_FLOOR
+    assert study_weight(2) == pytest.approx(STUDY_WEIGHT_FLOOR + (1 - STUDY_WEIGHT_FLOOR) / 2)
+    assert study_weight(4) == 1.0
+    assert study_weight(40) == 1.0
+    assert study_weight(1) < study_weight(2) < study_weight(3) < study_weight(4)
+
+
+def test_trait_matrix_weights_entries_by_study_count():
+    G, node_list, node_to_idx, _ = setup()
+    index = index_disease_genes(with_study_counts(G, {("B", "Asthma"): 2, ("C", "Height"): 9}), node_list)
+    X, traits = trait_matrix(index, node_to_idx, len(node_list))
+    assert traits == ["Asthma", "Height"]
+    rows = X.toarray()[[node_to_idx[g] for g in "ABC"]]
+    assert np.allclose(rows, [[study_weight(1), 0], [study_weight(2), study_weight(1)], [0, 1.0]])
+    assert (X != 0).sum() == 4  # the same cells as the 0/1 matrix
+
+
+def test_trait_matrix_is_binary_for_a_graph_saved_without_study_counts():
+    G, node_list, node_to_idx, _ = setup()
+    X, _ = trait_matrix(index_disease_genes(G, node_list), node_to_idx, len(node_list))
+    assert set(X.data.tolist()) == {1.0}
+
+
+def test_predict_links_use_the_weighted_setting_only_when_counts_exist(monkeypatch):
+    import src.utils.discovery as discovery
+    used = []
+    real = discovery.ease_weights
+    monkeypatch.setattr(discovery, "ease_weights", lambda X, cols, lam: used.append((lam, X.data.min())) or real(X, cols, lam=lam))
+    G, node_list, node_to_idx, _ = setup()
+    predict_gene_disease_links(None, node_list, node_to_idx, G, index_disease_genes(G, node_list), ["Asthma"], top_k=3)
+    index = index_disease_genes(with_study_counts(G, {("B", "Asthma"): 3}), node_list)
+    rows = predict_gene_disease_links(None, node_list, node_to_idx, G, index, ["Asthma"], top_k=3)
+    assert used == [(EASE_LAMBDA, 1.0), (EASE_LAMBDA_WEIGHTED, STUDY_WEIGHT_FLOOR)]
+    # known genes and their count are the same whatever the weights
+    assert {r["gene"] for r in rows}.isdisjoint({"A", "B"})
+    assert {r["n_known_genes"] for r in rows} == {2}
+
+
+def test_weighted_trait_score_is_the_weighted_sum_of_the_other_traits():
+    rng = np.random.default_rng(3)
+    G = nx.Graph()
+    genes = [f"G{i:02d}" for i in range(40)]
+    traits = ["T0", "T1", "T2", "T3"]
+    for g in genes:
+        G.add_node(g, node_type="gene")
+        entries = [{"trait": t, "score": 0.5, "studies": int(rng.integers(1, 6))} for t in traits if rng.random() < 0.4]
+        if entries:
+            G.nodes[g]["gwas"] = {"disease": entries}
+    node_list = sorted(G.nodes())
+    node_to_idx = {n: i for i, n in enumerate(node_list)}
+    index = index_disease_genes(G, node_list)
+    X, names = trait_matrix(index, node_to_idx, len(node_list))
+    W = X.toarray()
+    P = np.linalg.inv(W.T @ W + EASE_LAMBDA_WEIGHTED * np.eye(len(names)))
+    j = names.index("T0")
+    b = -P[:, j] / P[j, j]
+    b[j] = 0.0
+    expected = W @ b
+    rows = predict_gene_disease_links(None, node_list, node_to_idx, G, index, ["T0"], top_k=len(genes))
+    assert rows, "some gene must be a candidate"
+    for r in rows:
+        assert r["trait_score"] == pytest.approx(expected[node_to_idx[r["gene"]]], abs=1e-4)
+        assert r["gene"] not in index["T0"]["genes"]
 
 
 def test_ease_weights_match_the_closed_form():
