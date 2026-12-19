@@ -1,0 +1,91 @@
+"""Benchmark every ranking method under every held-out protocol.
+
+    python benchmark.py            # all protocols, 5 split seeds (about an hour on 4 cores)
+    python benchmark.py --quick    # one seed per protocol
+
+Writes $MS_EVAL_DIR/data/benchmark.json (summary) and benchmark_per_disease.npz (recall@50 per disease, for
+paired comparisons), and prints one table per protocol. See README.md for the protocol definitions.
+"""
+import json, sys, time
+import numpy as np
+
+from evalcore import *
+from assoc import load_associations
+from protocols import Loci, split_task, study_task, time_task
+import methods as M
+
+ENRICHMENT, EASE = "STRING enrichment (previous ranking)", "EASE over traits"
+BASE = {
+    "number of GWAS traits (popularity)": M.trait_count,
+    ENRICHMENT: M.string_enrichment,
+    "random walk with restart": M.random_walk,
+    "STRING neighbours' trait profile": M.neighbour_profile,
+    "trait-profile cosine": M.trait_profile,
+    "item-kNN over traits": M.item_knn,
+    EASE: M.ease,   # ridge strength chosen on the inner split of locus seed 0, never on test genes
+}
+STRING_FEATURES = (ENRICHMENT, "random walk with restart", "STRING neighbours' trait profile")
+SHIPPED = "EASE, then STRING enrichment (shipped)"
+
+
+def run_task(task, A, log):
+    t0 = time.time()
+    scores = {k: fn(task, A) for k, fn in BASE.items()}
+    out = dict(scores)
+    if task.inner is not None:
+        inner = task.inner()
+        inner_scores = {k: fn(inner, A) for k, fn in BASE.items()}
+        for label, keys, kind in (("logistic blend, all scores", list(BASE), "logistic"),
+                                  ("boosted blend, all scores", list(BASE), "gbm"),
+                                  ("boosted blend, trait scores only", [k for k in BASE if k not in STRING_FEATURES], "gbm")):
+            Fi, names = M.features(inner, A, {k: inner_scores[k] for k in keys})
+            model = M.fit_combiner(kind, *M.training_rows(inner, Fi))
+            Fo, _ = M.features(task, A, {k: scores[k] for k in keys})
+            out[label] = M.apply_combiner(model, Fo)
+            if kind == "logistic":
+                log(f"    logistic weights: " + ", ".join(f"{n}={w:+.2f}" for n, w in zip(names, model.coef_[0])))
+    res = {k: evaluate(v, task.S, task.H, exclude=task.exclude) for k, v in out.items()}
+    # the order predict_gene_disease_links uses: trait model first, enrichment decides ties
+    res[SHIPPED] = evaluate(np.round(scores[EASE], 6), task.S, task.H, secondary=scores[ENRICHMENT], exclude=task.exclude)
+    log(f"  {task.name}: {len(task.dcols)} diseases, {int(task.S.sum())} seeds, {int(task.H.sum())} hidden ({time.time()-t0:.0f}s)")
+    return res
+
+
+def main():
+    quick = "--quick" in sys.argv
+    seeds = [0] if quick else [0, 1, 2, 3, 4]
+    log = lambda s: print(s, flush=True)
+    G, node_list, n2i, _ = load()
+    A = adjacency(G, node_list, n2i)
+    assoc = load_associations(n2i)
+    loci = Loci(node_list, gene_positions(node_list))
+    X = assoc.matrix()
+    log(f"{len(node_list)} genes, {A.nnz // 2} STRING edges, {X.nnz} gene-trait pairs, {len(assoc.traits)} traits")
+
+    protocols = {
+        "time split 2023, new loci only": [lambda: time_task(assoc, loci, 2023.0, new_loci_only=True)],
+        "time split 2025, new loci only": [lambda: time_task(assoc, loci, 2025.0, new_loci_only=True)],
+        "time split 2023": [lambda: time_task(assoc, loci, 2023.0)],
+        "time split 2025": [lambda: time_task(assoc, loci, 2025.0)],
+        "locus split, study-aware": [lambda s=s: study_task(assoc, loci, s) for s in seeds],
+        "locus split": [lambda s=s: split_task(X, assoc.categories, loci, "locus", s) for s in seeds],
+        "random split": [lambda s=s: split_task(X, assoc.categories, loci, "random", s) for s in seeds[:3]],
+    }
+    summary, per_disease = {}, {}
+    for pname, makers in protocols.items():
+        log(f"\n=== {pname}")
+        runs = [run_task(make(), A, log) for make in makers]
+        summary[pname] = {}
+        for method in runs[0]:
+            row = {m: [float(r[method][m].mean()) for r in runs] for m in ("recall", "hits", "mrr", "auc")}
+            summary[pname][method] = {m: {"mean": float(np.mean(v)), "sd": float(np.std(v)), "runs": v} for m, v in row.items()}
+            per_disease[f"{pname}|{method}"] = np.concatenate([r[method]["recall"] for r in runs])
+            s = summary[pname][method]
+            log(f"{method:<40} recall@50 {100*s['recall']['mean']:5.2f}% ±{100*s['recall']['sd']:.2f}  hits@50 {s['hits']['mean']:5.2f}  "
+                f"MRR {s['mrr']['mean']:.3f}  AUROC {s['auc']['mean']:.3f}")
+        json.dump(summary, open(f"{DATA}/benchmark.json", "w"), indent=1)
+        np.savez(f"{DATA}/benchmark_per_disease.npz", **per_disease)
+
+
+if __name__ == "__main__":
+    main()

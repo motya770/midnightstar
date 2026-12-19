@@ -49,13 +49,16 @@ def centroid_scores(z, S, mode):
         return z @ (z.T @ S / S.sum(0, keepdims=True))
     raise ValueError(mode)
 
-def evaluate(primary, S, H, secondary=None, k=50, rng_seed=1):
-    """Per-disease ranking metrics over candidates (= all genes that are not seeds)."""
+def evaluate(primary, S, H, secondary=None, k=50, rng_seed=1, exclude=None):
+    """Per-disease ranking metrics over candidates (= genes that are not seeds and not excluded)."""
     rng = np.random.default_rng(rng_seed)
     n, D = S.shape
     out = {"recall": [], "hits": [], "mrr": [], "auc": [], "rank_hidden": []}
     for j in range(D):
-        cand = np.flatnonzero(S[:, j] == 0)
+        ok = S[:, j] == 0
+        if exclude is not None:
+            ok &= ~exclude[:, j]
+        cand = np.flatnonzero(ok)
         sec = secondary[cand, j] if secondary is not None else rng.random(cand.size)
         order = cand[np.lexsort((-sec, -primary[cand, j]))]
         rank = np.empty(n, dtype=np.int64); rank[order] = np.arange(1, order.size + 1)
