@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import requests
@@ -1037,7 +1038,8 @@ class BulkDatasetManager:
 
         A row annotated with one term names it directly. Terms that only ever appear in
         multi-term rows take their name from the position in the comma-separated label
-        when the counts line up, and fall back to the term id otherwise.
+        when the counts line up, and fall back to the term id otherwise. Every term gets
+        a name of its own: one shared by several terms carries the term id as well.
         """
         cached = getattr(self, "_term_labels", None)
         if cached is not None:
@@ -1057,7 +1059,13 @@ class BulkDatasetManager:
                 if len(parts) == len(ids):
                     for term_id, part in zip(ids, parts):
                         fallback.setdefault(term_id, part)
-        self._term_labels = {**fallback, **labels}
+        merged = {**fallback, **labels}
+        # Traits are keyed by name downstream, so two terms must never share one: a name the
+        # catalog gives to several terms gets the term id appended for each of them.
+        uses = Counter(merged.values())
+        self._term_labels = {term_id: f"{name} ({term_id})" if uses[name] > 1 else name
+                             for term_id, name in merged.items()}
+        self._term_names = set(self._term_labels.values()) | set(uses)
         return self._term_labels
 
     def _gwas_terms(self, mapped_trait, uri, disease_trait) -> list[tuple[str, str]]:
@@ -1068,10 +1076,12 @@ class BulkDatasetManager:
         composite trait that duplicates its components.
         """
         uris = [u for u in (uri or "").split(", ") if u]
+        labels = self._gwas_term_labels()
         if not uris:
             name = mapped_trait or disease_trait or ""
+            if name in self._term_names:   # a free-text trait must not merge into the ontology term of the same name
+                name = f"{name} (no ontology term)"
             return [("other", name)] if name else []
-        labels = self._gwas_term_labels()
         terms = []
         for u in uris:
             term_id = u.rsplit("/", 1)[-1]

@@ -2,6 +2,7 @@
 import sqlite3
 
 from src.data.bulk_datasets import BulkDatasetManager
+from src.utils.discovery import index_disease_genes
 
 EFO = "http://www.ebi.ac.uk/efo/"
 MONDO = "http://purl.obolibrary.org/obo/"
@@ -66,6 +67,32 @@ def test_row_without_ontology_term_falls_back_to_the_reported_trait(tmp_path):
 def test_unknown_term_is_named_by_its_id(tmp_path):
     mgr = make_manager(tmp_path)
     assert mgr._gwas_terms("anything", EFO + "EFO_9999999", "x") == [("trait", "EFO_9999999")]
+
+
+# two ontology terms that the catalog gives the same name, and a row without a term that is reported under that name
+SAME_NAME_ROWS = [
+    ("rs10", "APOE", "Dementia", 1e-9, 9.0, "", "", "s10", "10", "dementia", MONDO + "MONDO_0001627"),
+    ("rs11", "BIN1", "Dementia (questionnaire)", 1e-9, 9.0, "", "", "s11", "11", "dementia", EFO + "EFO_0700001"),
+    ("rs12", "CYP27C1", "dementia", 1e-9, 9.0, "", "", "s12", "12", "", ""),
+]
+
+
+def test_terms_that_share_a_name_stay_separate_traits(tmp_path):
+    mgr = make_manager(tmp_path, SAME_NAME_ROWS)
+    assert mgr._gwas_terms("dementia", MONDO + "MONDO_0001627", "Dementia") == [("disease", "dementia (MONDO_0001627)")]
+    assert mgr._gwas_terms("dementia", EFO + "EFO_0700001", "Dementia") == [("trait", "dementia (EFO_0700001)")]
+    assert mgr._gwas_terms("", "", "dementia") == [("other", "dementia (no ontology term)")]
+    # a name used by one term only is left as it is
+    assert mgr._gwas_terms("Alzheimer disease", MONDO + "MONDO_0004975", "x") == [("disease", "Alzheimer disease")]
+
+    G = mgr.build_full_graph(min_string_score=700)
+    index = index_disease_genes(G, list(G.nodes))
+    assert set(index["dementia (MONDO_0001627)"]["genes"]) == {"APOE"}
+    assert index["dementia (MONDO_0001627)"]["category"] == "disease"
+    assert set(index["dementia (EFO_0700001)"]["genes"]) == {"BIN1"}
+    assert index["dementia (EFO_0700001)"]["category"] == "trait"
+    assert set(index["dementia (no ontology term)"]["genes"]) == {"CYP27C1"}
+    assert "dementia" not in index
 
 
 def test_full_graph_merges_composite_labels_into_their_terms(tmp_path):

@@ -191,6 +191,40 @@ def test_ease_weights_score_a_gene_from_its_other_traits_only():
     assert B[2, 0] == 0.0 and B[5, 1] == 0.0
 
 
+def weighted_fixture(n_genes=500, n_traits=200, seed=0):
+    """A weighted gene x trait matrix with uneven trait sizes, like a catalogue."""
+    rng = np.random.default_rng(seed)
+    rows, cols, values = [], [], []
+    for trait, size in enumerate(rng.integers(5, 120, n_traits)):
+        rows += list(rng.choice(n_genes, size, replace=False))
+        cols += [trait] * size
+        values += [study_weight(int(n)) for n in rng.integers(1, 6, size)]
+    return csr_matrix((values, (rows, cols)), shape=(n_genes, n_traits))
+
+
+def test_ease_weights_for_a_trait_do_not_depend_on_what_else_is_solved_with_it():
+    # Columns converge at different iterations. A solver that keeps iterating every column until
+    # the slowest one is done gives a trait slightly different weights alone and in a batch
+    # (5e-8 on this matrix), enough to reorder candidates whose scores are nearly tied.
+    X = weighted_fixture()
+    batch = list(range(30))
+    together = ease_weights(X, batch, lam=EASE_LAMBDA_WEIGHTED)
+    for position, trait in enumerate(batch):
+        alone = ease_weights(X, [trait], lam=EASE_LAMBDA_WEIGHTED)[:, 0]
+        assert np.array_equal(alone, together[:, position]), f"trait {trait}"
+    other_batch = ease_weights(X, [29, 150, 3, 199], lam=EASE_LAMBDA_WEIGHTED)
+    assert np.array_equal(other_batch[:, 0], together[:, 29]) and np.array_equal(other_batch[:, 2], together[:, 3])
+
+
+def test_ease_weights_of_a_batch_match_the_closed_form():
+    X = weighted_fixture()
+    cols = list(range(0, 200, 7))
+    P = np.linalg.inv((X.T @ X).toarray() + EASE_LAMBDA_WEIGHTED * np.eye(200))
+    expected = -P[:, cols] / P[cols, cols][None, :]
+    expected[cols, range(len(cols))] = 0.0
+    assert np.allclose(ease_weights(X, cols, lam=EASE_LAMBDA_WEIGHTED), expected, atol=1e-6)
+
+
 def test_predict_links_ranks_trait_model_then_enrichment_then_cosine():
     G, node_list, node_to_idx, z_norm = setup()
     index = index_disease_genes(G, node_list)

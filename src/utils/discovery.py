@@ -25,7 +25,8 @@ from scipy.stats import hypergeom
 MAX_ENRICHMENT = 300.0  # cap for -log10 p when the p-value underflows
 EASE_LAMBDA = 100.0     # ridge strength of the trait model on a 0/1 matrix (graphs without study counts)
 # With study counts the matrix is weighted: one study counts STUDY_WEIGHT_FLOOR, four or more count 1.
-# Both settings were chosen together on inner held-out splits (scripts/heldout/eval_fixed_weighting.py).
+# Both settings were chosen together on one held-out split that uses nothing published from 2023 on: inputs before
+# 2021, disease genes first reported in 2021-2022 (scripts/heldout/eval_fixed_weighting.py).
 STUDY_WEIGHT_FLOOR = 0.3
 EASE_LAMBDA_WEIGHTED = 30.0
 
@@ -110,6 +111,16 @@ def trait_matrix(index: dict[str, dict], node_to_idx: dict, n_nodes: int) -> tup
     return X, traits
 
 
+def _column_sums(M: np.ndarray) -> np.ndarray:
+    """Sum of each column, added in row order.
+
+    M.sum(axis=0) adds pairwise or row by row depending on the number of columns and the
+    memory layout, and the two round differently; a fixed order keeps a column's result
+    the same alone or in a batch.
+    """
+    return np.add.accumulate(M, axis=0)[-1]
+
+
 def ease_weights(X: csr_matrix, cols, lam: float = EASE_LAMBDA, tol: float = 1e-7, max_iter: int = 500) -> np.ndarray:
     """Columns `cols` of the EASE item-item weight matrix for the gene x trait matrix X (0/1 or weighted).
 
@@ -118,7 +129,8 @@ def ease_weights(X: csr_matrix, cols, lam: float = EASE_LAMBDA, tol: float = 1e-
     columns are computed, by Jacobi-preconditioned conjugate gradient on the
     sparse operator, so the traits x traits inverse is never formed. X @ B then
     scores every gene for those traits; column j has a zero weight for trait j
-    itself, so a gene is scored from its other traits only.
+    itself, so a gene is scored from its other traits only. Each column is
+    iterated until its own residual is below `tol`, independently of the others.
     """
     cols = np.asarray(cols, dtype=np.int64)
     m, k = X.shape[1], len(cols)
@@ -126,21 +138,26 @@ def ease_weights(X: csr_matrix, cols, lam: float = EASE_LAMBDA, tol: float = 1e-
     Xt = X.T.tocsr()
     arange = np.arange(k)
     diag = np.asarray(X.multiply(X).sum(axis=0)).ravel() + lam
+    P = np.zeros((m, k))
+    live = arange                 # the columns still iterating; R, Q and rz hold only these
     R = np.zeros((m, k))
     R[cols, arange] = 1.0
-    P = np.zeros((m, k))
-    Z = R / diag[:, None]
-    Q = Z.copy()
-    rz = (R * Z).sum(axis=0)
+    Q = R / diag[:, None]
+    rz = _column_sums(R * Q)
     for _ in range(max_iter):
         AQ = Xt @ (X @ Q) + lam * Q
-        alpha = rz / np.maximum((Q * AQ).sum(axis=0), 1e-300)
-        P += alpha * Q
+        alpha = rz / np.maximum(_column_sums(Q * AQ), 1e-300)
+        P[:, live] += alpha * Q
         R -= alpha * AQ
-        if np.abs(R).max() < tol:
+        # A column stops as soon as its own residual is small enough, so what it converges to
+        # does not depend on which other columns are solved in the same call.
+        unfinished = np.abs(R).max(axis=0) >= tol
+        if not unfinished.any():
             break
+        if not unfinished.all():
+            live, R, Q, rz = live[unfinished], R[:, unfinished], Q[:, unfinished], rz[unfinished]
         Z = R / diag[:, None]
-        rz_new = (R * Z).sum(axis=0)
+        rz_new = _column_sums(R * Z)
         Q = Z + (rz_new / np.maximum(rz, 1e-300)) * Q
         rz = rz_new
     B = -P / P[cols, arange][None, :]
