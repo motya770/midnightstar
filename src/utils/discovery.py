@@ -139,7 +139,8 @@ def ease_weights(X: csr_matrix, cols, lam: float = EASE_LAMBDA, tol: float = 1e-
     arange = np.arange(k)
     diag = np.asarray(X.multiply(X).sum(axis=0)).ravel() + lam
     P = np.zeros((m, k))
-    live = arange                 # the columns still iterating; R, Q and rz hold only these
+    live = arange                 # the columns still iterating; S, R, Q and rz hold only these
+    S = np.zeros((m, k))          # their solution so far
     R = np.zeros((m, k))
     R[cols, arange] = 1.0
     Q = R / diag[:, None]
@@ -147,19 +148,23 @@ def ease_weights(X: csr_matrix, cols, lam: float = EASE_LAMBDA, tol: float = 1e-
     for _ in range(max_iter):
         AQ = Xt @ (X @ Q) + lam * Q
         alpha = rz / np.maximum(_column_sums(Q * AQ), 1e-300)
-        P[:, live] += alpha * Q
+        S += alpha * Q
         R -= alpha * AQ
         # A column stops as soon as its own residual is small enough, so what it converges to
         # does not depend on which other columns are solved in the same call.
         unfinished = np.abs(R).max(axis=0) >= tol
-        if not unfinished.any():
-            break
         if not unfinished.all():
-            live, R, Q, rz = live[unfinished], R[:, unfinished], Q[:, unfinished], rz[unfinished]
+            P[:, live[~unfinished]] = S[:, ~unfinished]
+            if not unfinished.any():
+                break
+            live, rz = live[unfinished], rz[unfinished]
+            S, R, Q = (np.ascontiguousarray(M[:, unfinished]) for M in (S, R, Q))
         Z = R / diag[:, None]
         rz_new = _column_sums(R * Z)
         Q = Z + (rz_new / np.maximum(rz, 1e-300)) * Q
         rz = rz_new
+    else:
+        P[:, live] = S            # not converged within max_iter: return what there is
     B = -P / P[cols, arange][None, :]
     B[cols, arange] = 0.0
     return B
