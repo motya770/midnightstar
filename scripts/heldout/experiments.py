@@ -1,4 +1,4 @@
-"""Candidate improvements over the shipped EASE ranking, scored on the leakage-controlled protocols.
+"""Candidate improvements over the unweighted EASE ranking, scored on the leakage-controlled protocols.
 
     python experiments.py tune-classical   # grids for the ridge and walk models, on the inner splits
     python experiments.py tune-deep        # grids for the autoencoder and the set transformer, on two inner splits
@@ -98,7 +98,7 @@ def grid(**axes):
     return [dict(zip(axes, v)) for v in itertools.product(*axes.values())]
 
 
-EASE, FLAG = "EASE over traits (shipped)", "own sub-threshold hit first, then EASE"
+EASE, FLAG = "EASE over traits, unweighted (baseline)", "own sub-threshold hit first, then EASE"
 def blocks(t, *extra, **kw):
     # looser tolerance than the shipped solver: going from 1e-3 to 1e-5 changed 0.1 of the top 50 genes per disease
     return N.ease_blocks(t, list(extra), tol=1e-5, **kw)
@@ -473,10 +473,10 @@ def report(name="experiments"):
             print(f"| {method} | " + " | ".join(cells) + " |")
 
     table("hits@50 (recall@50)", lambda r: f"{r['hits']['mean']:.2f} ({100*r['recall']['mean']:.1f} %)")
-    table("hits@50 minus shipped EASE [95 % interval]", lambda r: "{:+.2f} [{:+.2f}, {:+.2f}]".format(*r["hits_vs_ease"]))
-    table("recall@50 minus shipped EASE, points [95 % interval]",
+    table("hits@50 minus unweighted EASE [95 % interval]", lambda r: "{:+.2f} [{:+.2f}, {:+.2f}]".format(*r["hits_vs_ease"]))
+    table("recall@50 minus unweighted EASE, points [95 % interval]",
           lambda r: "{:+.1f} [{:+.1f}, {:+.1f}]".format(*(100 * x for x in r["recall_vs_ease"])))
-    print("\nSpread over training seeds (sd of hits@50), and shipped EASE on the same split:")
+    print("\nSpread over training seeds (sd of hits@50), and unweighted EASE on the same split:")
     for method in methods:
         for p in ORDER:
             r = summary[p].get(method)

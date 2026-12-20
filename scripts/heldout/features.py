@@ -286,8 +286,8 @@ def complex_pairs(node_list):
             continue
         key = (min(i, j), max(i, j))
         s, ok = float(s), str(ok).lower() == "true"
-        if key not in best or s > best[key][0]:
-            best[key] = (s, ok or best.get(key, (0, False))[1])
+        prev_s, prev_ok = best.get(key, (s, False))
+        best[key] = (max(s, prev_s), ok or prev_ok)       # best score and "any row passes", whatever the row order
     _memo["pairs"] = [(i, j, s, ok) for (i, j), (s, ok) in best.items()]
     return _memo["pairs"]
 

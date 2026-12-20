@@ -87,13 +87,18 @@ def _without(X, dcols, H):
     return X
 
 
-def split_task(X, categories, loci, kind, seed, frac=0.2, min_genes=10, name=None) -> Task:
-    """Hide `frac` of each disease's genes: single genes (kind='random') or whole loci (kind='locus')."""
+def split_task(X, categories, loci, kind, seed, frac=0.2, min_genes=10, name=None, assoc=None) -> Task:
+    """Hide `frac` of each disease's genes: single genes (kind='random') or whole loci (kind='locus').
+
+    `assoc` (optional) are the rows behind X; the task then carries the rows of the pairs that stay visible,
+    so that methods can count the studies behind each visible pair.
+    """
     dcols = _diseases(X, categories, min_genes)
     Xd, H = _hide(X, dcols, loci, kind, seed, frac)
     Xtr = _without(X, dcols, H)
-    return Task(name or f"{kind} split", Xtr, dcols, Xd - H, H,
-                inner=lambda: split_task(Xtr, categories, loci, kind, seed + 1000, frac, min_genes, name="inner"))
+    visible = None if assoc is None else assoc.subset(np.asarray(Xtr[np.array(assoc.gene), np.array(assoc.trait)]).ravel() > 0)
+    return Task(name or f"{kind} split", Xtr, dcols, Xd - H, H, assoc=visible,
+                inner=lambda: split_task(Xtr, categories, loci, kind, seed + 1000, frac, min_genes, name="inner", assoc=visible))
 
 
 def study_task(assoc, loci, seed, frac=0.2, min_genes=10, weak=None) -> Task:
@@ -113,7 +118,8 @@ def study_task(assoc, loci, seed, frac=0.2, min_genes=10, weak=None) -> Task:
     S = np.asarray(Xtr[:, dcols].todense())
     task = Task("locus split, study-aware", Xtr, dcols, S, H, exclude=(Xd > 0) & (S == 0) & (H == 0), assoc=assoc.subset(keep))
     if weak is None:
-        task.inner = lambda: split_task(Xtr, assoc.categories, loci, "locus", seed + 1000, frac, min_genes, name="inner")
+        task.inner = lambda: split_task(Xtr, assoc.categories, loci, "locus", seed + 1000, frac, min_genes, name="inner",
+                                        assoc=task.assoc)
         return task
     # sub-threshold rows from the same studies are the same evidence, so they go too
     weak_kept = weak.subset(np.array([(g, p) not in tainted for g, p in zip(weak.gene, weak.pmid)]))
@@ -128,19 +134,31 @@ def study_task(assoc, loci, seed, frac=0.2, min_genes=10, weak=None) -> Task:
 
 
 def time_task(assoc, loci, cutoff, min_genes=10, min_new=3, new_loci_only=False, inner_gap=2.0, weak=None) -> Task:
-    """Inputs: associations published before `cutoff`. Positives: disease genes first reported afterwards."""
-    X_all, Xtr = assoc.matrix(), assoc.matrix(assoc.date < cutoff)
+    """Inputs: associations published before `cutoff`. Positives: disease genes first reported afterwards.
+
+    With `new_loci_only`, every gene within WINDOW of a seed is left out, as a candidate and as a positive: which
+    genes compete is then decided by the inputs alone, not by which of them turn out to be positives.
+    A pair with an undated report and no dated one before the cutoff has no known side of the cutoff; it is
+    neither an input nor a positive nor a candidate.
+    """
+    dated = np.isfinite(assoc.date)
+    before = dated & (assoc.date < cutoff)
+    Xtr = assoc.matrix(before)
     dcols = _diseases(Xtr, assoc.categories, min_genes)
     S = np.asarray(Xtr[:, dcols].todense())
-    H = np.asarray(X_all[:, dcols].todense()) - S
+    H = np.asarray(assoc.matrix(dated)[:, dcols].todense()) - S
     exclude = None
-    if new_loci_only:
-        exclude = (H > 0) & loci.near(S)
+    if not dated.all():
+        exclude = (np.asarray(assoc.matrix(~dated)[:, dcols].todense()) > 0) & (S == 0)
         H = H * ~exclude
+    if new_loci_only:
+        near = loci.near(S)
+        exclude = near if exclude is None else exclude | near
+        H = H * ~near
     keep = H.sum(0) >= min_new
     task = Task(f"time split {cutoff:g}" + (", new loci only" if new_loci_only else ""), Xtr, dcols[keep], S[:, keep], H[:, keep],
                 exclude=None if exclude is None else exclude[:, keep],
-                Xweak=None if weak is None else weak.matrix(weak.date < cutoff), assoc=assoc.subset(assoc.date < cutoff))
+                Xweak=None if weak is None else weak.matrix(weak.date < cutoff), assoc=assoc.subset(before))
 
     def inner():
         past = assoc.subset(assoc.date < cutoff)

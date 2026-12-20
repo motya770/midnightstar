@@ -108,7 +108,7 @@ def load_associations(node_to_idx: dict, max_pvalue: float = 5e-8) -> Associatio
                     key = (gi, ti, pm)
                     prev = seen.get(key)
                     mlog = -math.log10(max(p, 1e-300))
-                    seen[key] = (date, mlog) if prev is None else (min(date, prev[0]), max(mlog, prev[1]))
+                    seen[key] = (date, mlog) if prev is None else (float(np.fmin(date, prev[0])), max(mlog, prev[1]))   # fmin: a valid date beats a missing one
     keys = np.array(list(seen.keys()), dtype=np.int64)
     traits = sorted(trait_ids, key=trait_ids.get)
     return Associations(

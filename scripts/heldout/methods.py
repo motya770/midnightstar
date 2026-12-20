@@ -57,6 +57,34 @@ def ease(task, A=None, lam=None):
     return np.asarray(task.X @ ease_weights(task.X, task.dcols, lam=EASE_LAMBDA if lam is None else lam))
 
 
+def study_matrix(task):
+    """task.X with every pair weighted as the app weights it: by the number of visible studies that reported it."""
+    from src.utils.discovery import study_weight
+    a, n_traits = task.assoc, task.X.shape[1]
+    pair = a.gene.astype(np.int64) * n_traits + a.trait
+    reports = np.unique(pair * (int(a.pmid.max()) + 1) + a.pmid) // (int(a.pmid.max()) + 1)   # one entry per pair and study
+    pairs, studies = np.unique(reports, return_counts=True)
+    weight = np.array([0.0] + [study_weight(n) for n in range(1, studies.max() + 1)])[studies]
+    W = csr_matrix((weight, (pairs // n_traits, pairs % n_traits)), shape=task.X.shape)
+    assert W.nnz == task.X.nnz and (W.astype(bool) != task.X.astype(bool)).nnz == 0, "weights must cover exactly the visible pairs"
+    return W
+
+
+def ease_shipped(task, A=None):
+    """The trait model as the app computes it: study-count weights, ridge strength and solver of src/utils/discovery.py."""
+    from src.utils.discovery import EASE_LAMBDA_WEIGHTED, ease_weights
+    W = study_matrix(task)
+    return np.asarray(W @ ease_weights(W, task.dcols, lam=EASE_LAMBDA_WEIGHTED))
+
+
+def app_order(trait_scores):
+    """The primary key predict_gene_disease_links sorts by: the trait score rounded to six decimals.
+
+    Ties are then decided by STRING enrichment (pass it to evaluate() as `secondary`).
+    """
+    return np.round(trait_scores, 6)
+
+
 def ease_dense(task, A=None, lam=100.0):
     """Reference implementation with the explicit traits x traits inverse (about 3 GB for 14K traits)."""
     X = task.X

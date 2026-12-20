@@ -343,7 +343,7 @@ def report():
                 print(f"| {m} | " + " | ".join(cell(summary[p][m]) for p in ORDER) + " |")
         table("hits@50 (recall@50)", lambda r: f"{r['hits']:.2f} ({100*r['recall']:.1f} %)")
         table("AUROC", lambda r: f"{r['auc']:.3f}")
-        table("hits@50 minus shipped EASE [95 % interval]", lambda r: "{:+.2f} [{:+.2f}, {:+.2f}]".format(*r["hits_vs_ease"]))
+        table("hits@50 minus unweighted EASE [95 % interval]", lambda r: "{:+.2f} [{:+.2f}, {:+.2f}]".format(*r["hits_vs_ease"]))
         table("hits@50 minus study-weighted EASE [95 % interval]", lambda r: "{:+.2f} [{:+.2f}, {:+.2f}]".format(*r["hits_vs_weighted"]))
         for p in ORDER:
             print(f"\nShare of hidden pairs in the top 50, by the hidden gene's number of visible traits: {p}\n")

@@ -60,13 +60,23 @@ model = HeteroGNN(len(traits))
 opt = torch.optim.Adam(model.parameters(), lr=LR)
 train_t = torch.from_numpy(train_pairs).T.long()
 val_t = torch.from_numpy(val_pairs).T.long()
-known = set(map(tuple, pairs.tolist())) | {(g, t2i[d]) for g, d in hidden_pairs}
+# Pairs a sampled negative must not be: every link the model may see. The hidden test pairs are deliberately not in
+# this list. They are unobserved pairs like any other candidate; keeping them out of the negatives would tell the
+# model which unobserved pairs are true.
+visible_keys = torch.from_numpy(np.sort(pairs[:, 0].astype(np.int64) * len(traits) + pairs[:, 1]))
 
 def negatives(pos_edges, gen):
     half = pos_edges.size(1) // 2            # corrupt the gene for half, the trait for the other half (spec section 4)
     neg = pos_edges.clone()
     neg[0, :half] = torch.randint(0, len(node_list), (half,), generator=gen)
     neg[1, half:] = torch.randint(0, len(traits), (pos_edges.size(1) - half,), generator=gen)
+    for _ in range(50):                      # a corrupted pair that is itself a visible link is drawn again
+        clash = torch.isin(neg[0] * len(traits) + neg[1], visible_keys).nonzero().squeeze(1)
+        if not len(clash):
+            break
+        gene_side, trait_side = clash[clash < half], clash[clash >= half]
+        neg[0, gene_side] = torch.randint(0, len(node_list), (len(gene_side),), generator=gen)
+        neg[1, trait_side] = torch.randint(0, len(traits), (len(trait_side),), generator=gen)
     return neg
 
 gen = torch.Generator().manual_seed(seed)

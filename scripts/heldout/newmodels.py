@@ -235,7 +235,9 @@ def set_transformer(task, epochs=(20,), dim=128, heads=4, layers=2, mask=0.3, ma
             for r, g in enumerate(chunks[ci]):
                 t = traits_of[g]
                 if len(t) > max_tokens:
-                    t = rng.choice(t, max_tokens, replace=False)
+                    full, t = t, rng.choice(t, max_tokens, replace=False)
+                    if not (out_pos[t] >= 0).any():      # the sample must keep a trait the model can be asked for
+                        t[0] = rng.choice(full[out_pos[full] >= 0])
                 hide = rng.random(len(t)) < mask
                 predictable = out_pos[t] >= 0
                 if not (hide & predictable).any():
