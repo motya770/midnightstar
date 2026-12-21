@@ -965,6 +965,390 @@ What was re-run and what was not:
 - The default GNN rows of the earlier review below (`train_gnn.py`,
   `eval_*.py`) were not re-run. None of the nine points touches them.
 
+## Follow-up: locus-to-gene labels instead of mapped genes
+
+Every positive in this benchmark, and every entry of the matrix the trait
+model is fitted on, is a GWAS Catalog *mapped gene*: the gene a lead variant
+lies in, or the two genes on either side of it. Open Targets instead
+fine-maps each association into a credible set and scores the nearby genes
+with a trained locus-to-gene (L2G) model that uses distance, coding
+consequences and molecular-QTL colocalisation. `l2g.py` reads those scores
+into the benchmark's numbering and `l2g_experiments.py` asks three things:
+are L2G genes a cleaner description of what a GWAS found, does the trait
+model find independent disease genes better when it is fitted on them, and
+is "first confidently assigned after the cutoff" a different target from
+"first mapped after the cutoff".
+
+```bash
+python l2g_experiments.py quality   # label sets against the truth sets, no model; 4 minutes
+python l2g_experiments.py tune      # grids on the inner split of time 2023; 5 minutes
+python l2g_experiments.py time      # 2023 and 2025 time splits, training labels x test labels; 6 minutes
+python l2g_experiments.py truth     # every labelling on the truth sets; 8 minutes
+python l2g_experiments.py report    # markdown tables
+```
+
+Short answers:
+
+- **As a set, confident L2G genes are not cleaner than mapped genes** on the
+  one truth source L2G was not trained on (rare-variant burden): 1.44 %
+  against 1.32 % precision at about the same size and recall. The two sets
+  share only 36 % of the mapped pairs, and it is the *agreement* that is
+  clean: a pair that is both mapped and L2G ≥ 0.5 is five times as likely to
+  have burden evidence as a pair that only one of them names.
+- **Fitting the trait model on L2G labels does not find independent disease
+  genes better.** On burden and curated Mendelian genes no L2G labelling
+  beats the 0/1 mapped-gene model. On drug targets several do, by 0.1 to 0.2
+  hits in the top 50, but drug targets were part of what L2G was trained on.
+- **Each labelling predicts its own future and not the other's.** Mapped
+  labels find 5.9 future mapped genes and 3.9 future L2G genes in the top
+  50; L2G labels find 4.3 and 5.9. On the future pairs that both labellings
+  agree on, the difference is within noise.
+
+Nothing here changes the app; shipping any of it is a separate decision.
+
+### Data
+
+Open Targets Platform 26.12, `evidence_gwas_credible_sets` (one row per
+credible set and gene with an L2G score of at least 0.05; lower scores are
+not published), joined to `credible_set` for the study and the lead variant
+and to `study` for the project. 660 MB in four files.
+
+| | |
+|---|---|
+| Evidence rows | 4,071,498 over 1,490,078 credible sets, 58,570 studies, 11,590 disease or trait terms |
+| Dropped: term is not a trait of the catalogue file | 107,679 rows, 2,666 terms |
+| Dropped: gene is not one of the graph's 20,306 genes | 52,091 rows |
+| Kept | 3,913,231 rows, 1,449,055 credible sets, 4,762 publications, 8,922 of the catalogue's 13,843 traits, 1,182,089 gene-trait pairs (292,225 with a score of at least 0.5) |
+| Like for like (the publication also has a genome-wide significant mapped-gene row in the catalogue file) | 3,321,212 rows, 1,222,966 credible sets, 4,545 of the catalogue's 5,327 publications, 1,046,552 pairs (259,085 at 0.5 or more) |
+| Outside like for like | 541,695 rows of catalogue studies without such a row (median date late 2024) and 50,324 rows of FinnGen release 12 |
+| Benchmark diseases with L2G scores | 422 of 432 like for like (426 with every study); 347 have ten or more genes at 0.5 |
+| Fine-mapping behind the credible sets | 50 % PICS from the catalogue's lead variants, 48 % SuSiE-inf and 1 % SuSiE from summary statistics |
+
+A trait matches when Open Targets' disease id is the catalogue's ontology
+term itself; no ontology expansion on either side. Training rows and test
+labels use the like-for-like rows, so that a difference comes from how a
+locus is turned into genes and not from which studies are included; the
+wider set is scored once on the truth sets.
+
+Dates: one date per publication, the catalogue's where the catalogue has the
+publication and Open Targets' otherwise. The two differ by more than three
+months for 0.7 % of the rows, which would otherwise put one paper on both
+sides of a cutoff. Open Targets has no date for 6,403 rows; all of them are
+from publications the catalogue dates, so no row is left undated. The code
+still treats an undated pair as neither input, positive nor candidate.
+
+### 1. Are L2G genes a cleaner label than mapped genes?
+
+No model: each way of turning the GWAS of a disease into a gene set, against
+the three truth sets of `truthsets.py`, for the benchmark diseases with five
+or more truth genes. Precision is the share of the label set's genes that
+are truth genes, pooled over diseases; recall, in brackets, the share of the
+truth genes the label set contains. The base rate (a random gene) is 0.10 %
+for burden, 0.38 % for curated and 0.20 % for drug targets.
+
+| Label set | Genes per disease | Burden (119 diseases) | Curated Mendelian (143) | Approved-drug targets (200) | Burden, all traits with 10+ mapped genes (465) |
+|---|---|---|---|---|---|
+| Mapped genes (today) | 164 | 1.32 % (10.4 %) | 1.90 % (3.7 %) | 0.80 % (2.7 %) | 2.64 % (34.8 %) |
+| L2G ≥ 0.2 | 287 | 0.84 % (11.5 %) | 1.70 % (5.5 %) | 0.79 % (4.4 %) | 1.69 % (40.0 %) |
+| L2G ≥ 0.5 | 141 | 1.44 % (9.8 %) | 2.62 % (4.2 %) | 1.16 % (3.1 %) | 2.80 % (34.9 %) |
+| L2G ≥ 0.8 | 30 | 4.17 % (6.0 %) | 6.74 % (2.2 %) | 2.93 % (1.6 %) | 7.08 % (23.0 %) |
+| L2G, as many genes as mapped, best scores first | 158 | 1.32 % (10.0 %) | 1.99 % (3.8 %) | 0.96 % (3.2 %) | 2.81 % (36.7 %) |
+| Top-scoring gene of each credible set | 248 | 0.95 % (11.3 %) | 1.84 % (5.1 %) | 0.85 % (4.0 %) | 1.83 % (39.3 %) |
+| Gene nearest to each credible set's lead variant | 245 | 0.91 % (10.7 %) | 1.78 % (4.9 %) | 0.77 % (3.6 %) | 1.75 % (37.1 %) |
+| Mapped and L2G ≥ 0.5 | 60 | 2.67 % (7.7 %) | 4.17 % (3.0 %) | 1.57 % (1.9 %) | 4.79 % (27.0 %) |
+| Mapped, L2G below 0.5 or absent | 104 | 0.54 % (2.7 %) | 0.62 % (0.8 %) | 0.39 % (0.9 %) | 1.02 % (7.7 %) |
+| L2G ≥ 0.5, not a mapped gene | 81 | 0.54 % (2.1 %) | 1.37 % (1.2 %) | 0.82 % (1.2 %) | 1.16 % (7.9 %) |
+| Top gene ≥ 0.5 that is not the nearest gene | 21 | 2.94 % (3.0 %) | 4.42 % (1.0 %) | 2.11 % (0.8 %) | 5.52 % (11.9 %) |
+| Nearest gene at those credible sets | 22 | 1.25 % (1.3 %) | 1.64 % (0.4 %) | 0.46 % (0.2 %) | 1.57 % (3.5 %) |
+
+"Genes per disease" is for the burden diseases. Precision of L2G ≥ 0.5 minus
+mapped genes, in points, with a 95 % bootstrap interval over diseases:
++0.12 [−0.14, 0.36] on burden, +0.17 [−0.04, 0.39] on burden over all
+traits, +0.72 [0.32, 1.12] on curated, +0.35 [0.20, 0.51] on drug targets.
+At equal size (best scores first): 0.00 [−0.17, 0.19], +0.17 [0.06, 0.29],
++0.09 [−0.08, 0.33], +0.16 [0.07, 0.27].
+
+How the two labellings relate, over the 114,273 credible sets of the
+benchmark diseases:
+
+| | |
+|---|---|
+| Top L2G gene is one of the catalogue's mapped genes for that trait in the same publication | 41 % (47 % when its score is at least 0.5) |
+| Credible sets with any mapped gene of that trait and publication within 1 Mb of the lead variant | 53 % |
+| Top L2G gene is a mapped gene of the same publication, among those | 77 % |
+| ... in any publication | 55 % |
+| Top L2G gene scores at least 0.5 | 59 % |
+| Top L2G gene is the gene nearest to the lead variant | 81 % (88 % when its score is at least 0.5) |
+| Nearest gene is a mapped gene in the same publication | 46 % |
+| Mapped-gene rows with any L2G score in the same publication | 70 % |
+| Mapped-gene rows with L2G ≥ 0.5 in the same publication | 37 % |
+| Pairs: mapped 41,982, L2G ≥ 0.5 34,235, both | 14,988 |
+
+What this says:
+
+- **Mapped genes are noisy, and so are confident L2G genes, in different
+  places.** Only 36 % of the mapped pairs are also L2G ≥ 0.5 and only 44 %
+  of the L2G ≥ 0.5 pairs are mapped. The part they share has 2.7 % burden
+  precision (26 times the base rate); each of the two parts only one of
+  them names has 0.54 % (5 times the base rate). So nearly two thirds of
+  today's labels are of the weaker kind, and they are weak evidence, not
+  noise.
+- **L2G is mostly the nearest gene.** Its top gene is the nearest
+  protein-coding gene for 81 % of the credible sets, and "nearest gene of
+  every credible set" is as precise as "top L2G gene of every credible
+  set". Where a confident call moves away from the nearest gene (12 % of
+  the confident calls), it is right to: 2.9 % against 1.3 % burden
+  precision for the nearest gene at the same credible sets, and 5.5 %
+  against 1.6 % over all traits.
+- **The score is the useful part.** Precision rises from 0.8 % at 0.2 to
+  4.2 % at 0.8 on burden, with recall falling from 11.5 % to 6.0 %.
+- **Almost half of the disagreement is about the locus, not the gene.**
+  The top L2G gene is not a mapped gene of the same publication for 59 %
+  of the credible sets, but 47 % of the credible sets have no mapped gene
+  of that publication and trait within 1 Mb at all: Open Targets fine-maps
+  summary statistics and keeps secondary signals, so it has loci the
+  catalogue file does not list at p ≤ 5e-8, and the catalogue also maps to
+  non-coding genes that are not in the graph. Where the catalogue does list
+  the locus, the top L2G gene is one of its mapped genes 77 % of the time.
+  "Nearest" is the nearest gene body among the graph's genes (Human Protein
+  Atlas coordinates), which can differ from the distance Open Targets uses.
+- **Which conclusions rest on which truth source.** L2G was trained on a
+  gold standard built from curated disease genes and drug targets, so the
+  curated and drug-target columns are partly circular and their +0.7 and
+  +0.35 points cannot be taken at face value. Burden is the clean arbiter,
+  and on it the difference between the two label sets is not
+  distinguishable from zero for diseases.
+
+### 2. Does the trait model do better when fitted on L2G labels?
+
+The trait model (`ease_weights`, the solver the app ships) fitted on eight
+matrices:
+
+| Labelling | Entry for a gene-trait pair |
+|---|---|
+| Mapped genes | 1 if mapped (the benchmark's 0/1 baseline) |
+| Mapped genes, study weights | the app's weight for the number of studies (shipped) |
+| L2G above threshold | 1 if the best score is at least θ |
+| L2G above threshold, study weights | the app's weight for the number of publications with such a score |
+| L2G score as weight | the best score, 0.05 to 1 |
+| Mapped genes weighted by L2G score | floor + (1 − floor) × best score if mapped, else 0 |
+| Mapped or L2G above threshold | 1 if either |
+| Mapped or L2G above threshold, study weights | the app's weight for the larger of the two study counts |
+
+So that no labelling is favoured by what it counts as already known, **a
+gene that is known for the disease under any of them (mapped, or an L2G
+score of at least 0.05 in any study) is never a candidate and never a
+positive**, for every row of every table below. Each labelling still ranks
+from its own matrix.
+
+Truth sets, all data as input, traits with five or more truth genes that
+are not known under either labelling. Hits in the top 50 (recall@50):
+
+| Training labels | Burden, benchmark diseases (91) | Burden, all traits with 10+ mapped genes (218) | Curated Mendelian (127) | Approved-drug targets (192) |
+|---|---|---|---|---|
+| Mapped genes, 0/1, ridge 100 | 0.52 (4.1 %) | 0.73 (4.4 %) | 1.03 (3.2 %) | 0.32 (1.1 %) |
+| Mapped genes, study weights 0.3, ridge 30 (shipped) | 0.36 (2.7 %) | 0.75 (3.7 %) | 1.10 (3.4 %) | 0.34 (1.4 %) |
+| L2G ≥ 0.2, ridge 100 | 0.35 (2.4 %) | 0.52 (3.0 %) | 0.88 (2.7 %) | 0.32 (1.1 %) |
+| L2G ≥ 0.5, ridge 100 | 0.36 (2.8 %) | 0.63 (3.6 %) | 0.97 (3.0 %) | 0.42 (1.4 %) |
+| L2G ≥ 0.5, study weights, ridge 30 | 0.40 (3.0 %) | 0.70 (3.8 %) | 1.07 (2.8 %) | 0.52 (1.7 %) |
+| L2G score as weight, ridge 100 | 0.43 (3.7 %) | 0.77 (4.4 %) | 1.07 (3.6 %) | 0.49 (1.7 %) |
+| Mapped genes weighted by L2G score, floor 0.6, ridge 30 | 0.51 (3.7 %) | 0.72 (4.2 %) | 1.02 (3.5 %) | 0.33 (1.2 %) |
+| Mapped genes weighted by L2G score, floor 0.3, ridge 100 | 0.58 (4.7 %) | 0.89 (5.1 %) | 1.17 (3.8 %) | 0.46 (1.5 %) |
+| Mapped or L2G ≥ 0.5, ridge 100 | 0.43 (3.7 %) | 0.67 (3.9 %) | 0.92 (2.6 %) | 0.35 (1.2 %) |
+| Mapped or L2G ≥ 0.5, study weights, ridge 30 | 0.37 (2.6 %) | 0.71 (3.7 %) | 1.01 (3.2 %) | 0.43 (1.5 %) |
+| L2G ≥ 0.5, ridge 100, every study | 0.44 (3.5 %) | 0.68 (4.1 %) | 1.17 (3.4 %) | 0.42 (1.2 %) |
+| L2G ≥ 0.8, ridge 100 (not selected, shown for the threshold) | 0.38 (3.0 %) | 0.78 (3.8 %) | 0.90 (1.9 %) | 0.60 (2.1 %) |
+
+Each labelling is shown with the setting chosen for one of the two test
+labels of section 3 (see "How the settings were chosen"); `report` prints
+both for every labelling. The same as a paired difference in hits from the
+0/1 mapped-gene model,
+with a 95 % bootstrap interval over traits:
+
+| Training labels | Burden, benchmark diseases | Burden, all traits | Curated Mendelian | Approved-drug targets |
+|---|---|---|---|---|
+| Mapped genes, study weights (shipped) | −0.15 [−0.26, −0.05] | +0.02 [−0.06, 0.11] | +0.07 [−0.07, 0.22] | +0.02 [−0.05, 0.10] |
+| L2G ≥ 0.2 | −0.16 [−0.31, −0.02] | −0.21 [−0.32, −0.10] | −0.15 [−0.39, 0.12] | 0.00 [−0.09, 0.10] |
+| L2G ≥ 0.5 | −0.15 [−0.33, 0.01] | −0.10 [−0.24, 0.04] | −0.06 [−0.29, 0.16] | +0.10 [0.00, 0.20] |
+| L2G ≥ 0.5, study weights | −0.12 [−0.31, 0.07] | −0.03 [−0.17, 0.11] | +0.04 [−0.17, 0.26] | +0.19 [0.08, 0.31] |
+| L2G score as weight, ridge 100 | −0.09 [−0.25, 0.09] | +0.04 [−0.09, 0.18] | +0.04 [−0.18, 0.28] | +0.17 [0.06, 0.27] |
+| Mapped weighted by L2G score, floor 0.6 | −0.01 [−0.11, 0.09] | −0.01 [−0.09, 0.05] | −0.02 [−0.13, 0.09] | +0.01 [−0.05, 0.06] |
+| Mapped weighted by L2G score, floor 0.3 | +0.07 [−0.08, 0.22] | +0.16 [0.06, 0.27] | +0.14 [−0.02, 0.31] | +0.14 [0.06, 0.21] |
+| Mapped or L2G ≥ 0.5 | −0.09 [−0.20, 0.01] | −0.06 [−0.15, 0.03] | −0.11 [−0.35, 0.11] | +0.03 [−0.06, 0.11] |
+| Mapped or L2G ≥ 0.5, study weights | −0.14 [−0.26, −0.02] | −0.02 [−0.12, 0.11] | −0.02 [−0.19, 0.16] | +0.10 [0.01, 0.21] |
+| L2G ≥ 0.5, every study | −0.08 [−0.25, 0.09] | −0.05 [−0.19, 0.10] | +0.14 [−0.09, 0.40] | +0.10 [−0.01, 0.21] |
+| L2G ≥ 0.8 (not selected) | −0.13 [−0.32, 0.05] | +0.05 [−0.14, 0.24] | −0.13 [−0.35, 0.10] | +0.28 [0.16, 0.41] |
+
+- **L2G labels alone do not help.** On burden every L2G-only matrix is at or
+  below the 0/1 mapped-gene model, and the looser threshold is clearly
+  below. On curated genes nothing separates. Half a hit to one hit in the
+  top 50 is all any of these models finds, as in the earlier truth-set
+  tables; the figures are lower than there (0.52 against 0.78 for the 0/1
+  model on burden) because genes with any L2G score for the disease are
+  no longer candidates or positives.
+- **Drug targets are the exception and the suspect one.** L2G-only matrices
+  gain 0.1 to 0.2 hits (0.3 at a threshold of 0.8), with intervals clear of
+  zero. The gold standard L2G was trained on included drug targets, so a
+  gene with a high score for one trait is more likely to be a drug target
+  for reasons that are not independent of this truth set.
+- **The one variant worth a second look keeps the mapped genes and turns
+  down those L2G does not support** (floor 0.3, ridge 100): +0.16 hits on
+  burden over all traits and +0.14 on drug targets, both clear of zero,
+  +0.07 [−0.08, 0.22] on burden for diseases. That setting was the one
+  chosen for the future-L2G target; the setting chosen for future mapped
+  genes (floor 0.6) changes nothing. It is consistent with section 1 (the
+  unsupported mapped pairs are the weak ones) but it is one setting out of
+  two on effects of a tenth of a hit, and a stronger ridge alone (300 on
+  the 0/1 matrix) already gives +0.08 [0.02, 0.15] on burden over all
+  traits.
+- Study weights lose 0.15 hits on burden for diseases against the 0/1
+  model, as the earlier truth-set section found; the comparison above is
+  therefore against the 0/1 model, the stronger mapped-gene model here.
+
+### 3. Is a future L2G assignment a different target?
+
+Time splits at 2023 and 2025. Inputs: rows published before the cutoff,
+under each labelling. Test labels, fixed in advance: *future mapped* (the
+pair is first mapped after the cutoff) and *future L2G* (first scored 0.5
+or more after the cutoff), plus the three parts they split into. Diseases:
+category disease with ten mapped genes before the cutoff and three
+positives of the kind scored. Seeds and candidates as in section 2: a pair
+known before the cutoff under either labelling is neither candidate nor
+positive. Only 30 % (2023) and 28 % (2025) of the future mapped positives
+are also future L2G positives, and 32 % the other way.
+
+Hits in the top 50 (recall@50), then the paired difference in hits from the
+shipped labelling with a 95 % bootstrap interval over diseases.
+
+Time split 2023:
+
+| Training labels | Future mapped (162 diseases) | Future L2G ≥ 0.5 (145) | Both (121) | Mapped only (151) | L2G only (128) |
+|---|---|---|---|---|---|
+| Mapped genes, study weights (shipped) | 5.93 (12.3 %) | 3.88 (7.4 %) | 3.45 (13.2 %) | 3.44 (10.8 %) | 1.06 (2.6 %) |
+| Mapped genes, 0/1 | 5.13 (10.9 %) −0.80 [−1.20, −0.41] | 3.41 (6.7 %) −0.48 [−0.76, −0.20] | 2.95 (12.2 %) −0.50 [−0.83, −0.21] | 3.01 (9.7 %) −0.43 [−0.72, −0.15] | 1.02 (2.2 %) −0.05 [−0.17, 0.08] |
+| L2G above threshold | 3.82 (6.7 %) −2.11 [−2.74, −1.47] | 5.61 (10.6 %) +1.73 [1.19, 2.38] | 3.19 (12.5 %) −0.26 [−0.72, 0.22] | 1.42 (3.5 %) −2.02 [−2.49, −1.58] | 2.54 (8.2 %) +1.48 [1.12, 1.85] |
+| L2G above threshold, study weights | 4.29 (7.2 %) −1.64 [−2.23, −1.07] | 5.89 (9.8 %) +2.01 [1.35, 2.77] | 3.71 (13.9 %) +0.26 [−0.14, 0.77] | 1.51 (3.8 %) −1.93 [−2.38, −1.52] | 2.59 (7.2 %) +1.53 [1.12, 1.96] |
+| L2G score as weight | 3.96 (6.9 %) −1.98 [−2.67, −1.28] | 5.79 (10.3 %) +1.91 [1.31, 2.61] | 3.50 (13.4 %) +0.04 [−0.50, 0.69] | 1.31 (3.4 %) −2.13 [−2.60, −1.68] | 2.40 (7.0 %) +1.34 [0.96, 1.73] |
+| Mapped genes weighted by L2G score | 4.98 (10.5 %) −0.96 [−1.38, −0.57] | 5.03 (9.3 %) +1.15 [0.71, 1.72] | 3.21 (13.2 %) −0.25 [−0.55, 0.05] | 2.64 (8.4 %) −0.80 [−1.09, −0.52] | 1.52 (3.2 %) +0.46 [0.27, 0.65] |
+| Mapped or L2G above threshold | 4.99 (10.6 %) −0.94 [−1.40, −0.46] | 4.46 (8.0 %) +0.57 [0.24, 0.92] | 3.12 (12.4 %) −0.34 [−0.66, −0.01] | 2.73 (8.8 %) −0.71 [−1.05, −0.38] | 1.84 (4.6 %) +0.78 [0.51, 1.08] |
+| Mapped or L2G above threshold, study weights | 5.53 (11.1 %) −0.40 [−0.60, −0.20] | 4.69 (9.1 %) +0.81 [0.55, 1.08] | 3.28 (13.0 %) −0.17 [−0.36, 0.02] | 3.17 (9.4 %) −0.27 [−0.42, −0.12] | 1.88 (5.3 %) +0.81 [0.57, 1.05] |
+
+Time split 2025:
+
+| Training labels | Future mapped (93 diseases) | Future L2G ≥ 0.5 (75) | Both (53) | Mapped only (90) | L2G only (60) |
+|---|---|---|---|---|---|
+| Mapped genes, study weights (shipped) | 4.59 (10.3 %) | 3.13 (10.3 %) | 3.34 (15.6 %) | 2.70 (8.8 %) | 0.90 (4.5 %) |
+| Mapped genes, 0/1 | 4.23 (9.3 %) −0.37 [−0.88, 0.16] | 2.89 (8.4 %) −0.24 [−0.55, 0.11] | 2.96 (11.9 %) −0.38 [−0.79, 0.04] | 2.58 (8.6 %) −0.12 [−0.47, 0.24] | 0.93 (3.6 %) +0.03 [−0.17, 0.27] |
+| L2G above threshold | 3.06 (4.1 %) −1.53 [−2.36, −0.61] | 4.84 (11.8 %) +1.71 [0.83, 2.77] | 3.19 (10.0 %) −0.15 [−0.81, 0.66] | 1.27 (2.7 %) −1.43 [−2.03, −0.88] | 2.45 (12.7 %) +1.55 [1.03, 2.12] |
+| L2G above threshold, study weights | 3.40 (4.8 %) −1.19 [−1.87, −0.44] | 5.03 (11.8 %) +1.89 [1.00, 3.04] | 3.72 (14.1 %) +0.38 [−0.19, 1.06] | 1.29 (2.9 %) −1.41 [−1.92, −0.94] | 2.42 (11.2 %) +1.52 [0.95, 2.15] |
+| L2G score as weight | 3.04 (4.2 %) −1.55 [−2.35, −0.60] | 5.16 (13.1 %) +2.03 [1.11, 3.11] | 3.45 (10.5 %) +0.11 [−0.77, 1.28] | 1.08 (2.5 %) −1.62 [−2.20, −1.13] | 2.57 (13.2 %) +1.67 [1.13, 2.22] |
+| Mapped genes weighted by L2G score | 4.01 (7.8 %) −0.58 [−1.15, −0.02] | 4.17 (10.8 %) +1.04 [0.37, 1.96] | 2.94 (12.1 %) −0.40 [−0.87, 0.06] | 2.36 (6.8 %) −0.34 [−0.69, 0.03] | 1.20 (5.3 %) +0.30 [0.05, 0.60] |
+| Mapped or L2G above threshold | 3.89 (7.4 %) −0.70 [−1.30, −0.13] | 3.81 (11.4 %) +0.68 [0.25, 1.17] | 2.91 (11.0 %) −0.43 [−0.91, 0.00] | 2.28 (6.7 %) −0.42 [−0.87, 0.00] | 1.80 (10.7 %) +0.90 [0.55, 1.25] |
+| Mapped or L2G above threshold, study weights | 4.47 (8.8 %) −0.12 [−0.47, 0.31] | 4.11 (13.5 %) +0.97 [0.59, 1.40] | 3.28 (15.2 %) −0.06 [−0.38, 0.26] | 2.61 (7.1 %) −0.09 [−0.32, 0.20] | 1.92 (11.1 %) +1.02 [0.65, 1.47] |
+
+The two-by-two on new loci only (every gene within 1 Mb of a gene known
+before the cutoff under either labelling is left out, as a candidate and as
+a positive):
+
+| Training labels | 2023, future mapped (157) | 2023, future L2G (142) | 2025, future mapped (82) | 2025, future L2G (70) |
+|---|---|---|---|---|
+| Mapped genes, study weights (shipped) | 5.32 (12.6 %) | 4.14 (8.4 %) | 4.59 (10.7 %) | 3.37 (12.1 %) |
+| L2G above threshold, study weights | 4.24 (9.1 %) −1.08 [−1.54, −0.62] | 5.92 (11.2 %) +1.78 [1.21, 2.41] | 3.59 (6.6 %) −1.00 [−1.63, −0.35] | 5.13 (15.3 %) +1.76 [0.93, 2.74] |
+
+- **Each labelling predicts its own future.** Fitted on mapped genes the
+  model finds 5.9 future mapped genes and 3.9 future L2G genes in the top
+  50; fitted on L2G labels it finds 4.3 and 5.9 (2025: 4.6 and 3.1 against
+  3.4 and 5.0). The two targets are about equally hard for the model that
+  matches them. The pattern is the same on new loci only.
+- **The gain is all in the genes only that labelling names.** On "L2G
+  only" the L2G-fitted models find 2.5 against 1.0 hits, on "mapped only"
+  1.4 against 3.4. On the positives both labellings agree on, which
+  section 1 says are the ones most likely to be real, every model is
+  within noise of the shipped one (+0.26 [−0.14, 0.77] in 2023 and +0.38
+  [−0.19, 1.06] in 2025 for the best L2G row).
+- **This is expected and is not evidence that either target is better.** A
+  labelling is a rule for choosing a gene at a locus, and the same rule
+  applied to a later study of a related trait picks the same kind of gene.
+  A model fitted on one rule's choices learns that rule. Which rule is
+  right is section 1's question, and the answer there is that the pairs
+  named by one rule only are equally weak on both sides.
+- **Mixing does not give both.** The union with study weights is the best
+  compromise (−0.40 and +0.81 hits in 2023, −0.12 and +0.97 in 2025) and
+  still loses on the target the app is evaluated on.
+
+### How the settings were chosen
+
+Grid: ridge strength 10, 30, 100, 300; threshold θ 0.2, 0.5, 0.8; floor 0.1,
+0.3, 0.6 (0.3 for the study weights of the L2G and union matrices); 80
+settings. All chosen by recall@50 on **the inner split of the 2023 time
+split only** (inputs before 2021, positives 2021 to 2023, nothing published
+from 2023 on; 93 diseases for future mapped, 73 for future L2G), once for
+each of the two test labels, and then used unchanged on both time splits
+and on the truth sets. "Both" and "mapped only" use the choice for future
+mapped, "L2G only" the choice for future L2G. The truth-set tables show
+both choices where they differ.
+
+| Labelling | Chosen for future mapped genes | Inner recall@50 | Chosen for future L2G genes | Inner recall@50 |
+|---|---|---|---|---|
+| Mapped genes | ridge 100 | 11.4 % | ridge 300 | 11.3 % |
+| Mapped genes, study weights | floor 0.3, ridge 30 | 12.1 % | floor 0.3, ridge 30 | 12.3 % |
+| L2G above threshold | θ 0.2, ridge 100 | 8.6 % | θ 0.5, ridge 100 | 16.0 % |
+| L2G above threshold, study weights | θ 0.2, ridge 30 | 9.1 % | θ 0.5, ridge 30 | 15.2 % |
+| L2G score as weight | ridge 10 | 8.7 % | ridge 100 | 17.1 % |
+| Mapped genes weighted by L2G score | floor 0.6, ridge 30 | 11.9 % | floor 0.3, ridge 100 | 15.6 % |
+| Mapped or L2G above threshold | θ 0.5, ridge 100 | 11.7 % | θ 0.5, ridge 300 | 14.8 % |
+| Mapped or L2G above threshold, study weights | θ 0.8, ridge 10 | 12.0 % | θ 0.5, ridge 30 | 15.6 % |
+
+The inner split picks the shipped setting (floor 0.3, ridge 30) for mapped
+genes again. The threshold that defines a test positive, 0.5, is Open
+Targets' own cut for a confident assignment and was not tuned. The fixed
+0/1 and shipped rows are scored with their repository settings.
+
+Caveats:
+
+- The time splits here are not the ones in the tables above: seeds and
+  candidates also exclude pairs known only to L2G, and the new-loci mask is
+  built from both labellings, so the shipped row does not read the same
+  here as there. `l2g_experiments.py` builds its own tasks for that reason;
+  the mask depends on the inputs only, never on which genes become
+  positives.
+- The 2025 split has 53 to 93 diseases per column and wide intervals.
+- An L2G score is computed by one model version for every study, old or
+  new. A score for a 2019 study is "published before 2023" by the study's
+  date, but the model that produced it was trained later, on a gold
+  standard that may contain genes established after the cutoff. That
+  favours the L2G-fitted rows in section 3 by an amount this data cannot
+  measure.
+- `l2g_prediction`, the file with the features behind each score (634 MB),
+  was not downloaded, so the distance used here is recomputed from gene
+  coordinates and the colocalisation features are not looked at separately.
+- Sub-threshold L2G scores (below 0.05) are not published, so "no L2G score"
+  means "below 0.05 or no credible set".
+
+### What shipping L2G labels would take
+
+Nothing above argues for replacing the labels. If the app were to use the
+score, the measured candidates are a confidence column next to each known
+gene (section 1: mapped and L2G ≥ 0.5 is the clean part) and the
+down-weighting of unsupported mapped genes (section 2: small, one setting).
+Either would need:
+
+- One more download, `evidence_gwas_credible_sets` from the Open Targets
+  Platform release (192 MB, one parquet file, 4.1 million rows). It carries
+  the gene (Ensembl id), the disease term, the score, the PubMed id and the
+  date, which is all the labels need; `credible_set` (354 MB) and `study`
+  (112 MB) are only needed for lead variants and for telling catalogue
+  studies from FinnGen. A parquet reader (`pyarrow`) becomes a dependency.
+- A table `l2g(gene, trait_id, pubmedid, date, score)` in the datasets
+  database (3.9 million rows at 0.05, 0.9 million at 0.5) and the best
+  score per pair on the gene's `gwas` entries when the graph is built.
+  Ensembl ids map to symbols through the HPA table the app already has;
+  traits match on the ontology term the graph already uses.
+- A rebuild of the graph and the trait-model cache, and a pinned release:
+  Open Targets publishes quarterly and the catalogue file weekly, so L2G
+  lags (782 of the 5,327 catalogue publications and 10 of the 432 benchmark
+  diseases have no score in this pair of releases).
+
 ## Files
 
 | File | Purpose |
@@ -976,6 +1360,8 @@ What was re-run and what was not:
 | `feature_experiments.py` | Gene-feature models and blends on the five protocols; all methods on the non-GWAS truth sets |
 | `features.py` | Gene feature blocks (GTEx, HPA, constraint, STRING, GO and Reactome, literature embedding, AlphaFold family, CellGemma) and the ridge fit |
 | `truthsets.py` | Rare-variant burden, curated Mendelian and drug-target truth sets from Open Targets |
+| `l2g.py` | Open Targets locus-to-gene scores per credible set and gene, in the benchmark's gene and trait numbering |
+| `l2g_experiments.py` | Mapped genes against locus-to-gene labels: label quality, as model input on the truth sets, and as the target of the time splits |
 | `pretrained_experiments.py` | AlphaFold-family data and CellGemma gene vectors as feature blocks and networks, on the five protocols and the truth sets |
 | `fetch_alphafold.py` | Reads AlphaMissense, the AlphaFold Database human proteome, the predicted complexes and AlphaFold Kinome, keeping summaries only |
 | `assoc.py` | Gene-trait pairs with study and date from the raw catalog file |
