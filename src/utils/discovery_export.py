@@ -17,8 +17,9 @@ MANIFEST_FILE = "manifest.json"
 README_FILE = "README.md"
 
 PREDICTED_COLUMNS = (
-    "disease", "category", "gene", "gene_description", "enrichment_score", "similarity",
-    "rank", "n_known_genes", "known_interactors", "degree", "known_interactor_genes",
+    "disease", "category", "gene", "gene_description", "trait_score", "supporting_traits",
+    "enrichment_score", "similarity", "rank", "n_known_genes", "known_interactors", "degree",
+    "known_interactor_genes",
 )
 KNOWN_COLUMNS = ("disease", "category", "gene", "gwas_score")
 
@@ -27,10 +28,14 @@ PREDICTED_COLUMN_DOCS = {
     "category": "Trait category assigned by MidnightStar (disease, trait, ...)",
     "gene": "Candidate gene symbol; never one already associated with the disease",
     "gene_description": "Protein description from the Human Protein Atlas, when known",
-    "enrichment_score": "Primary ranking score: -log10 hypergeometric p-value that the gene's STRING partners "
+    "trait_score": "Primary ranking score: how strongly the gene's other GWAS traits predict this disease, "
+                   "from an item-item model (EASE) fitted on the gene x trait matrix (0 = no GWAS trait at all)",
+    "supporting_traits": "Up to five of the gene's own GWAS traits that add most to its trait_score for this "
+                         "disease, strongest first, separated by ';'",
+    "enrichment_score": "Second ranking key: -log10 hypergeometric p-value that the gene's STRING partners "
                         "contain at least the observed number of known disease genes (0 = no known partner)",
     "similarity": "Cosine similarity between the gene's embedding and the disease signature; "
-                  "breaks ties in enrichment_score only",
+                  "breaks the remaining ties only",
     "rank": "1 = strongest candidate for that disease",
     "n_known_genes": "Number of known disease genes used as the seed set",
     "known_interactors": "How many known disease genes have a STRING interaction with the candidate",
@@ -45,14 +50,21 @@ KNOWN_COLUMN_DOCS = {
 }
 
 METHOD_TEXT = (
-    "Candidates are ranked by guilt-by-association on the STRING protein interaction "
-    "network: for each disease, every gene is scored by the hypergeometric enrichment of "
-    "known GWAS genes among its interaction partners (-log10 p, population = all genes in "
-    "the network). Ties, in particular genes with no known partner, are broken by cosine "
-    "similarity between the gene's embedding and the disease signature (the normalised "
-    "mean embedding of the known genes) from a link-prediction model trained on the same "
-    "network. This is a network-based heuristic, not a supervised disease classifier, and "
-    "candidates are hypotheses for follow-up."
+    "Candidates are ranked by what their other GWAS associations say about the disease. An "
+    "item-item model (EASE: ridge regression of every trait on all other traits across genes, "
+    "closed form) is fitted on the gene x trait matrix of the network, and a gene's "
+    "trait_score for a disease is the summed weight of the traits it already has. An "
+    "association reported by several studies counts for more (0.3 for one study, rising to 1 "
+    "for four or more); a network saved without study counts has every association count once. "
+    "supporting_traits lists the traits that contribute most. Genes with equal trait_score, in "
+    "practice genes without any GWAS trait, are ordered by guilt-by-association on the STRING "
+    "protein interaction network (-log10 hypergeometric p that their partners contain the "
+    "observed number of known disease genes, population = all genes in the network), and then "
+    "by cosine similarity between the gene's embedding and the mean embedding of the known "
+    "genes from a link-prediction model trained on the same network. A high trait_score means "
+    "the gene is already associated with traits that tend to share genes with this disease; "
+    "it is a statistical prior for follow-up, not evidence of causality, and a candidate can "
+    "sit at a locus that is already known for the disease."
 )
 
 

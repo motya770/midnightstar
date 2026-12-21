@@ -115,17 +115,54 @@ page can reload any checkpoint.
 ## 🔍 Interpreting predictions
 
 The training objective is protein–protein link prediction on the STRING
-network. The **Predict Disease Genes** tab ranks genes by guilt-by-association:
-the hypergeometric enrichment of the trait's known genes among a gene's STRING
-interaction partners, with cosine similarity of the learned embeddings to the
-known genes' mean embedding breaking ties. In a held-out check that hides 20 %
-of each trait's known genes, this recovers them about six times more often
-than ranking by embedding similarity alone, which mostly surfaces hub genes.
-It is a network heuristic, not a supervised disease classifier. The **Export
-discoveries** section at the bottom of the page writes the full ranking for
-every trait as a CSV bundle with a manifest, ready to hand to Claude Science
-or any other tool. A heterogeneous gene–disease graph that trains on disease
-links directly is specified in
+network, and that objective does not transfer to disease genes, so the
+**Predict Disease Genes** tab does not rank by the trained model. It ranks
+candidate genes by what their other GWAS associations say about the disease:
+an item-item model (EASE, a closed-form ridge regression of every trait on all
+other traits across genes) is fitted on the gene × trait matrix of the network,
+and a gene's **trait score** is the summed weight of the traits it already
+has. An association counts for more when several studies reported it: 0.3 for
+one study, rising to 1 for four or more. The **supporting traits** column lists
+the traits that contribute most. Genes
+with no GWAS trait at all are ordered by guilt-by-association on STRING (the
+hypergeometric enrichment of the disease's known genes among a gene's
+interaction partners), and embedding similarity only breaks the remaining
+ties.
+
+`scripts/heldout/` measures this on held-out genes. In the hardest test, only
+associations published before 2023 are used to predict disease genes first
+reported afterwards (163 diseases): on average 6.9 of the top 50 candidates
+are confirmed, against 1.3 for STRING enrichment alone and 2.3 for simply
+listing the genes with the most GWAS traits. Restricted to genes at loci that
+were new for the disease, with every gene next to an already known locus
+taken out of the candidates, the figures are 6.1, 0.8 and 2.0. Counting every
+association once, whatever the number of studies, gives 6.1 and 5.3. With a
+2025 cutoff the study weighting is ahead by 0.4 of a gene, which is within
+the noise of that smaller test, and by 0.7 on its new-loci subset, where the
+interval only just clears zero. On the two easier tests the benchmark keeps
+for continuity, where a random fifth of each disease's genes or whole loci
+are hidden but everything else the same papers reported stays visible, the
+weighting is slightly behind counting every association once (5.9 against
+6.2, and 5.3 against 5.4). See `scripts/heldout/README.md` for every
+protocol and method, `scripts/heldout/eval_fixed_weighting.py` for the
+weighting as shipped, and the review section of that README for what an
+external review corrected: the new-loci figures above were 5.2, 0.7 and 1.7
+under an earlier definition that used the later reports to pick the
+candidates.
+
+A high trait score means the gene is already associated with traits that tend
+to share genes with the disease. It is a statistical prior for follow-up, not
+evidence of causality, and the GWAS Catalog tags the genes nearest to each
+variant, which are not always the causal ones. Traits are ontology terms: a
+GWAS row annotated with several terms counts for each of them. Networks saved
+by an earlier version should be rebuilt on the **Train Model** page: the
+oldest carry composite trait names, and any network saved before study counts
+were recorded is still ranked, but with every association counted once.
+
+The **Export discoveries** section at the bottom of the page writes the full
+ranking for every trait as a CSV bundle with a manifest, ready to hand to
+Claude Science or any other tool. A heterogeneous gene–disease graph that
+trains on disease links directly is specified in
 `docs/superpowers/specs/2026-03-30-gene-disease-hetero-graph-design.md`.
 
 The Transformer's positional encoding is a randomised estimate; it is
@@ -135,7 +172,7 @@ deterministic for a given graph, but raising **Position encoding accuracy**
 ## 🛠️ Development
 
 ```bash
-pytest                      # 93 tests, CPU only, about 15 s
+pytest                      # 117 tests, CPU only, about 15 s
 pytest tests/models         # model and trainer tests, including the training regression suite
 ```
 
@@ -155,6 +192,7 @@ src/data/                  Bulk downloaders, SQLite manager, live API clients (G
 src/models/                GNN, Graph Transformer, Graph VAE, Trainer, Modal app
 src/utils/                 NetworkX -> PyG conversion, graph builder, session helpers, text explainer
 tests/                     pytest suite
+scripts/heldout/           Held-out benchmark of the disease-gene ranking methods
 docs/                      Graph Transformer tutorial, design specs, write-ups
 lib/                       Vendored JS assets for the network visualisation
 .datasets/                 Local database, saved networks and checkpoints (git-ignored)

@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import requests
@@ -203,6 +204,7 @@ class BulkDatasetManager:
             conn.executemany(
                 "INSERT INTO gwas VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows
             )
+        self._term_labels = None
         self._set_status("gwas", "complete", len(rows))
         return len(rows)
 
@@ -651,23 +653,22 @@ class BulkDatasetManager:
                 import math
                 gwas_features = {}
                 seen_traits = {}  # (category, trait) -> best score
+                studies = {}      # (category, trait) -> PubMed ids of the studies behind it
                 for assoc in data["gwas"]:
                     pvalue = assoc.get("pvalue")
                     if not pvalue or pvalue <= 0:
                         continue
-                    trait_name = assoc.get("mapped_trait") or assoc.get("disease_trait", "")
-                    if not trait_name:
-                        continue
-                    uri = assoc.get("mapped_trait_uri", "")
-                    category = self._classify_gwas_trait(uri)
                     score = min(1.0, -math.log10(max(pvalue, 1e-300)) / 50)
-                    key = (category, trait_name)
-                    if key not in seen_traits or score > seen_traits[key]:
-                        seen_traits[key] = score
+                    for key in self._gwas_terms(assoc.get("mapped_trait"), assoc.get("mapped_trait_uri"),
+                                                assoc.get("disease_trait")):
+                        if key not in seen_traits or score > seen_traits[key]:
+                            seen_traits[key] = score
+                        studies.setdefault(key, set()).add(assoc.get("pubmedid") or "")
                 for (category, trait_name), score in seen_traits.items():
                     if category not in gwas_features:
                         gwas_features[category] = []
-                    gwas_features[category].append({"trait": trait_name, "score": round(score, 4)})
+                    gwas_features[category].append(
+                        {"trait": trait_name, "score": round(score, 4), "studies": len(studies[(category, trait_name)])})
                 if gwas_features:
                     G.nodes[gene]["gwas"] = gwas_features
 
@@ -767,13 +768,14 @@ class BulkDatasetManager:
                     if "gwas" in tables:
                         gwas_rows = conn.execute(
                             "SELECT disease_trait, pvalue, mapped_trait, mapped_trait_uri, "
-                            "mapped_gene, reported_genes FROM gwas "
+                            "mapped_gene, reported_genes, pubmedid FROM gwas "
                             "WHERE mapped_gene LIKE ? OR reported_genes LIKE ?",
                             (f"%{gene}%", f"%{gene}%")
                         ).fetchall()
                         gene_upper = gene.upper()
                         gwas_features = {}
                         seen_traits = {}
+                        studies = {}
                         for r in gwas_rows:
                             # Exact token match (same as query_gene fix)
                             mapped = (r["mapped_gene"] or "").replace(";", ",").replace(" - ", ",")
@@ -785,19 +787,17 @@ class BulkDatasetManager:
                             pvalue = r["pvalue"]
                             if not pvalue or pvalue <= 0:
                                 continue
-                            trait_name = r["mapped_trait"] or r["disease_trait"] or ""
-                            if not trait_name:
-                                continue
-                            uri = r["mapped_trait_uri"] or ""
-                            category = self._classify_gwas_trait(uri)
                             score = min(1.0, -math.log10(max(pvalue, 1e-300)) / 50)
-                            key = (category, trait_name)
-                            if key not in seen_traits or score > seen_traits[key]:
-                                seen_traits[key] = score
+                            for key in self._gwas_terms(r["mapped_trait"], r["mapped_trait_uri"], r["disease_trait"]):
+                                if key not in seen_traits or score > seen_traits[key]:
+                                    seen_traits[key] = score
+                                studies.setdefault(key, set()).add(r["pubmedid"] or "")
                         for (category, trait_name), score in seen_traits.items():
                             if category not in gwas_features:
                                 gwas_features[category] = []
-                            gwas_features[category].append({"trait": trait_name, "score": round(score, 4)})
+                            gwas_features[category].append(
+                                {"trait": trait_name, "score": round(score, 4),
+                                 "studies": len(studies[(category, trait_name)])})
                         if gwas_features:
                             G.nodes[gene]["gwas"] = gwas_features
 
@@ -969,18 +969,18 @@ class BulkDatasetManager:
                 on_progress("Loading GWAS associations as gene features...")
             with sqlite3.connect(self.db_path) as conn:
                 gwas_rows = conn.execute(
-                    "SELECT mapped_gene, disease_trait, pvalue, mapped_trait, mapped_trait_uri "
+                    "SELECT mapped_gene, disease_trait, pvalue, mapped_trait, mapped_trait_uri, pubmedid "
                     "FROM gwas WHERE pvalue IS NOT NULL AND pvalue <= ? AND mapped_gene != ''",
                     (max_disease_pvalue,)
                 ).fetchall()
 
             # Collect per-gene GWAS associations grouped by category
             gwas_by_gene = {}
-            for mapped_gene, disease_trait, pvalue, mapped_trait, uri in gwas_rows:
-                category = self._classify_gwas_trait(uri)
+            studies = {}   # (gene, category, trait) -> PubMed ids of the studies that reported it
+            for mapped_gene, disease_trait, pvalue, mapped_trait, uri, pubmedid in gwas_rows:
+                terms = self._gwas_terms(mapped_trait, uri, disease_trait)
                 normalized = mapped_gene.replace(" - ", ",").replace(";", ",")
                 genes = {g.strip() for g in normalized.split(",") if g.strip()}
-                trait_name = mapped_trait or disease_trait
                 score = min(1.0, -math.log10(max(pvalue, 1e-300)) / 50)
 
                 for gene in genes:
@@ -988,10 +988,11 @@ class BulkDatasetManager:
                         continue
                     if gene not in gwas_by_gene:
                         gwas_by_gene[gene] = {}
-                    key = (category, trait_name)
-                    # Keep strongest association (lowest p-value = highest score)
-                    if key not in gwas_by_gene[gene] or score > gwas_by_gene[gene][key]:
-                        gwas_by_gene[gene][key] = score
+                    for key in terms:
+                        # Keep strongest association (lowest p-value = highest score)
+                        if key not in gwas_by_gene[gene] or score > gwas_by_gene[gene][key]:
+                            gwas_by_gene[gene][key] = score
+                        studies.setdefault((gene, *key), set()).add(pubmedid or "")
 
             # Apply to graph nodes
             gwas_gene_count = 0
@@ -1000,7 +1001,9 @@ class BulkDatasetManager:
                 for (category, trait_name), score in associations.items():
                     if category not in gwas_features:
                         gwas_features[category] = []
-                    gwas_features[category].append({"trait": trait_name, "score": round(score, 4)})
+                    gwas_features[category].append(
+                        {"trait": trait_name, "score": round(score, 4),
+                         "studies": len(studies[(gene, category, trait_name)])})
                 G.nodes[gene]["gwas"] = gwas_features
                 gwas_gene_count += 1
 
@@ -1029,6 +1032,63 @@ class BulkDatasetManager:
                         self._protein_cache[pid] = gene
 
         return self._protein_cache.get(protein_id)
+
+    def _gwas_term_labels(self) -> dict[str, str]:
+        """Ontology term id -> readable name, learned from the catalog's own annotations.
+
+        A row annotated with one term names it directly. Terms that only ever appear in
+        multi-term rows take their name from the position in the comma-separated label
+        when the counts line up, and fall back to the term id otherwise. Every term gets
+        a name of its own: one shared by several terms carries the term id as well.
+        """
+        cached = getattr(self, "_term_labels", None)
+        if cached is not None:
+            return cached
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT mapped_trait, mapped_trait_uri FROM gwas "
+                "WHERE mapped_trait_uri != '' AND mapped_trait != '' ORDER BY mapped_trait"
+            ).fetchall()
+        labels, fallback = {}, {}
+        for name, uri in rows:
+            ids = [u.rsplit("/", 1)[-1] for u in uri.split(", ") if u]
+            if len(ids) == 1:
+                labels.setdefault(ids[0], name)
+            else:
+                parts = name.split(", ")
+                if len(parts) == len(ids):
+                    for term_id, part in zip(ids, parts):
+                        fallback.setdefault(term_id, part)
+        merged = {**fallback, **labels}
+        # Traits are keyed by name downstream, so two terms must never share one: a name the
+        # catalog gives to several terms gets the term id appended for each of them.
+        uses = Counter(merged.values())
+        self._term_labels = {term_id: f"{name} ({term_id})" if uses[name] > 1 else name
+                             for term_id, name in merged.items()}
+        self._term_names = set(self._term_labels.values()) | set(uses)
+        return self._term_labels
+
+    def _gwas_terms(self, mapped_trait, uri, disease_trait) -> list[tuple[str, str]]:
+        """(category, trait name) for every ontology term a GWAS row is annotated with.
+
+        A row labelled with several terms, such as "Alzheimer disease, family history of
+        Alzheimer's disease", counts once for each term instead of creating a separate
+        composite trait that duplicates its components.
+        """
+        uris = [u for u in (uri or "").split(", ") if u]
+        labels = self._gwas_term_labels()
+        if not uris:
+            name = mapped_trait or disease_trait or ""
+            if name in self._term_names:   # a free-text trait must not merge into the ontology term of the same name
+                name = f"{name} (no ontology term)"
+            return [("other", name)] if name else []
+        terms = []
+        for u in uris:
+            term_id = u.rsplit("/", 1)[-1]
+            key = (self._classify_gwas_trait(u), labels.get(term_id, term_id))
+            if key not in terms:
+                terms.append(key)
+        return terms
 
     @staticmethod
     def _classify_gwas_trait(uri: str) -> str:
